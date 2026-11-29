@@ -22,7 +22,7 @@
   --surface:rgba(255,255,255,.58); --surface-2:rgba(15,23,32,.05);
   --line:rgba(15,23,32,.09); --line-2:rgba(15,23,32,.17);
   --hl:#2A78D6; --hl-ink:#FFFFFF; --cal-mid:rgba(15,23,32,.075);
-  --d1:#2A78D6; --d2:#EB6834; --d3:#1BAF7A; --d4:#11904C; --d5:#7F8A96;
+  --d1:#2A78D6; --d2:#EB6834; --d3:#1BAF7A; --d4:#11904C; --d5:#7F8A96; --d6:#7356E6; --d7:#D8436A;
   --good:#16814A; --warn:#A35F00; --bad:#C2372C;
   --tip-bg:rgba(255,255,255,.82); --tip-ink:#0F1720; --tip-muted:#5A6672;
   --body-base:#AEB7C2; --body-idle:#D3DAE2; --heat-1:#F6D2BC; --heat-2:#EE9A6E; --heat-3:#E0561F; --heat-4:#8F2C08;
@@ -60,7 +60,7 @@
     --surface:rgba(30,38,48,.62); --surface-2:rgba(255,255,255,.06);
     --line:rgba(255,255,255,.09); --line-2:rgba(255,255,255,.17);
     --hl:#3987E5; --hl-ink:#FFFFFF; --cal-mid:rgba(255,255,255,.08);
-    --d1:#3987E5; --d2:#D95926; --d3:#199E70; --d4:#2E9E3A; --d5:#8F9A95;
+    --d1:#3987E5; --d2:#D95926; --d3:#199E70; --d4:#2E9E3A; --d5:#8F9A95; --d6:#9C88F4; --d7:#EE6B8D;
     --good:#4CB97A; --warn:#E0A33A; --bad:#EF6A5F;
     --tip-bg:rgba(24,31,40,.84); --tip-ink:#EEF2F6; --tip-muted:#9AA5B1;
     --body-base:#2A313A; --body-idle:#4A5360; --heat-1:#F2C3A6; --heat-2:#E88B5A; --heat-3:#D95926; --heat-4:#9A3410;
@@ -85,7 +85,7 @@
   --surface:rgba(30,38,48,.62); --surface-2:rgba(255,255,255,.06);
   --line:rgba(255,255,255,.09); --line-2:rgba(255,255,255,.17);
   --hl:#3987E5; --hl-ink:#FFFFFF; --cal-mid:rgba(255,255,255,.08);
-  --d1:#3987E5; --d2:#D95926; --d3:#199E70; --d4:#2E9E3A; --d5:#8F9A95;
+  --d1:#3987E5; --d2:#D95926; --d3:#199E70; --d4:#2E9E3A; --d5:#8F9A95; --d6:#9C88F4; --d7:#EE6B8D;
   --good:#4CB97A; --warn:#E0A33A; --bad:#EF6A5F;
   --tip-bg:rgba(24,31,40,.84); --tip-ink:#EEF2F6; --tip-muted:#9AA5B1;
   --body-base:#2A313A; --body-idle:#4A5360; --heat-1:#F2C3A6; --heat-2:#E88B5A; --heat-3:#D95926; --heat-4:#9A3410;
@@ -590,6 +590,7 @@ main{padding-block:12px 48px}
 .mc-svg .marea{opacity:.16}
 .mc-empty{opacity:0}
 .at-wide{grid-column:1 / -1}
+.t-sleep .at-v small{margin:0 2px 0 3px}
 .t-mac .mac-row{display:flex;align-items:center;gap:14px;margin-top:6px;flex:1}
 .donut{width:58px;height:58px;flex:none;transform:rotate(0deg)}
 .donut circle{fill:none;stroke-width:4.4}

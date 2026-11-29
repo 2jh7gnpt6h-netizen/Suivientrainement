@@ -720,7 +720,9 @@ var SR = (function () {
           fiber: function (h) { return h.indexOf("fibres") === 0; },
           weight: function (h) { return h.indexOf("poids") === 0 && h.indexOf("depart") === -1; },
           burn: function (h) { return h.indexOf("garmin") !== -1 || h.indexOf("depens") !== -1; },
-          steps: function (h) { return h === "pas" || h.indexOf("pas ") === 0 || h.indexOf("nombre de pas") === 0; }
+          steps: function (h) { return h === "pas" || h.indexOf("pas ") === 0 || h.indexOf("nombre de pas") === 0; },
+          sleep: function (h) { return h.indexOf("sommeil") !== -1; },
+          hr: function (h) { return h === "fc" || h.indexOf("fc ") === 0 || h.indexOf("cardiaque") !== -1; }
         }, lim);
         var seen = {};
         for (var r = hr + 1; r < rm.length; r++) {
@@ -731,9 +733,11 @@ var SR = (function () {
             day: d,
             kcal: num(cell(row, col.kcal)), prot: num(cell(row, col.prot)), carb: num(cell(row, col.carb)),
             fat: num(cell(row, col.fat)), fiber: num(cell(row, col.fiber)), weight: num(cell(row, col.weight)),
-            burn: num(cell(row, col.burn)), steps: num(cell(row, col.steps))
+            burn: num(cell(row, col.burn)), steps: num(cell(row, col.steps)), sleep: num(cell(row, col.sleep)), hr: num(cell(row, col.hr))
           };
-          if ([rec.kcal, rec.prot, rec.carb, rec.fat, rec.weight, rec.burn, rec.steps].every(function (v) { return v === null; })) continue;
+          if (rec.sleep !== null && !(rec.sleep >= 0.5 && rec.sleep <= 16)) rec.sleep = null;
+          if (rec.hr !== null && !(rec.hr >= 25 && rec.hr <= 140)) rec.hr = null;
+          if ([rec.kcal, rec.prot, rec.carb, rec.fat, rec.weight, rec.burn, rec.steps, rec.sleep, rec.hr].every(function (v) { return v === null; })) continue;
           rec.balance = rec.kcal !== null && rec.burn !== null ? rec.kcal - rec.burn : null;
           if (seen[d]) { warnings.push("Date en double dans Repas : la dernière ligne est gardée."); }
           seen[d] = rec;
@@ -1096,6 +1100,16 @@ var HS = (function () {
     var n = parseFloat(s);
     return isFinite(n) ? n : null;
   }
+  // durée de sommeil : heures décimales (7.72), « 7:43 » ou « 7h43 », ou minutes (463)
+  function hours(s, commaDecimal) {
+    if (s === undefined || s === null) return null;
+    var t = String(s).trim().toLowerCase().replace(/[\s\u00a0\u202f]/g, "");
+    var m = t.match(/^(\d{1,2})[:h](\d{1,2})?(?:min)?$/);
+    var v = m ? +m[1] + (m[2] ? +m[2] / 60 : 0) : num(t, commaDecimal);
+    if (v === null) return null;
+    if (v > 24) v = v / 60;
+    return v >= 0.5 && v <= 16 ? Math.round(v * 100) / 100 : null;
+  }
   var SPEC = {
     date: function (h) { return h === "date" || h === "jour"; },
     kcal: function (h) { return h.indexOf("calories mangees") === 0 || h.indexOf("energie alimentaire") === 0 || h.indexOf("calories consommees") === 0 || h === "calories"; },
@@ -1105,7 +1119,10 @@ var HS = (function () {
     fiber: function (h) { return h.indexOf("fibres") === 0; },
     steps: function (h) { return h === "pas" || h.indexOf("nombre de pas") === 0; },
     weight: function (h) { return h.indexOf("poids") === 0; },
-    rest: function (h) { return h.indexOf("repos") !== -1 || h.indexOf("basal") !== -1; },
+    // sommeil en heures ; FC = fréquence cardiaque au repos, moyenne du jour (bpm)
+    sleep: function (h) { return h.indexOf("sommeil") !== -1 || h.indexOf("sleep") !== -1; },
+    hr: function (h) { return h === "fc" || h.indexOf("fc ") === 0 || h.indexOf("fc(") === 0 || h.indexOf("cardiaque") !== -1 || h.indexOf("pouls") !== -1 || h.indexOf("bpm") !== -1 || h === "rhr"; },
+    rest: function (h) { return (h.indexOf("repos") !== -1 || h.indexOf("basal") !== -1) && h.indexOf("cardiaque") === -1 && h.indexOf("fc") !== 0 && h.indexOf("bpm") === -1; },
     active: function (h) { return h.indexOf("activite") !== -1 || h.indexOf("actives") !== -1; },
     burn: function (h) { return h.indexOf("total") !== -1 || h.indexOf("depens") !== -1 || h.indexOf("addition") !== -1; }
   };
@@ -1131,8 +1148,10 @@ var HS = (function () {
       if (d === null) continue;
       var g = function (k) { return col[k] >= 0 ? num(cells[col[k]], comma) : null; };
       var rawActive = g("active");
-      var rec = { day: d, kcal: g("kcal"), prot: g("prot"), carb: g("carb"), fat: g("fat"), fiber: g("fiber"), steps: g("steps"), weight: g("weight"), rest: g("rest"), active: g("active"), burn: g("burn") };
+      var rec = { day: d, kcal: g("kcal"), prot: g("prot"), carb: g("carb"), fat: g("fat"), fiber: g("fiber"), steps: g("steps"), weight: g("weight"), rest: g("rest"), active: g("active"), burn: g("burn"),
+        sleep: col.sleep >= 0 ? hours(cells[col.sleep], comma) : null, hr: g("hr") };
       ["steps", "weight", "rest", "active", "burn"].forEach(function (k) { if (rec[k] !== null && rec[k] <= 0) rec[k] = null; });
+      if (rec.hr !== null) rec.hr = rec.hr >= 25 && rec.hr <= 140 ? Math.round(rec.hr * 10) / 10 : null;
       if (rec.burn === null && rec.rest !== null && rec.active !== null) rec.burn = rec.rest + rec.active;
       var food = (rec.kcal || 0) > 0 || (rec.prot || 0) > 0 || (rec.carb || 0) > 0 || (rec.fat || 0) > 0;
       if (!food) { rec.kcal = rec.prot = rec.carb = rec.fat = rec.fiber = null; }
@@ -1143,13 +1162,13 @@ var HS = (function () {
       // Activité incomplète (montre pas encore synchronisée) : jour de l'import, ou énergie active sous 30 kcal
       if (d === today || (rawActive !== null && rawActive < 30)) {
         if (rec.steps !== null || rec.burn !== null || rec.rest !== null || rawActive !== null) partialAct.push(d);
-        rec.steps = rec.rest = rec.active = rec.burn = null;
+        rec.steps = rec.rest = rec.active = rec.burn = null; rec.hr = null;
       }
-      if (!food && rec.weight === null) { skipped++; continue; }
+      if (!food && rec.weight === null && rec.sleep === null && rec.hr === null) { skipped++; continue; }
       out.push(rec);
     }
     out.sort(function (a, b) { return a.day - b.day; });
-    return { days: out, partialFood: partialFood, partialAct: partialAct, skipped: skipped, hasFiber: col.fiber >= 0 };
+    return { days: out, partialFood: partialFood, partialAct: partialAct, skipped: skipped, hasFiber: col.fiber >= 0, hasSleep: col.sleep >= 0, hasHr: col.hr >= 0 };
   }
   return { parse: parse, isRtf: isRtf, rtfToText: rtfToText };
 })();
@@ -1223,7 +1242,7 @@ var ST = (function () {
     });
     return out;
   }
-  var FIELDS = ["kcal", "prot", "carb", "fat", "fiber", "weight", "burn", "steps", "rest", "active"];
+  var FIELDS = ["kcal", "prot", "carb", "fat", "fiber", "weight", "burn", "steps", "rest", "active", "sleep", "hr"];
   function dayDoc(x) { var o = { d: x.day !== undefined ? x.day : x.d }; FIELDS.forEach(function (f) { o[f] = x[f] === undefined ? null : x[f]; }); return o; }
   // Fusion : pour chaque jour, les valeurs du nouveau fichier remplacent les anciennes ; un champ absent du nouveau fichier (ex. fibres) est conservé
   function mergeRepas(cur, days) {
@@ -1275,7 +1294,7 @@ var ST = (function () {
       (st.repas[id].days || []).forEach(function (x) {
         byDay[x.d] = {
           day: x.d, kcal: num(x.kcal), prot: num(x.prot), carb: num(x.carb), fat: num(x.fat), fiber: num(x.fiber),
-          weight: num(x.weight), burn: num(x.burn), steps: num(x.steps), rest: num(x.rest), active: num(x.active)
+          weight: num(x.weight), burn: num(x.burn), steps: num(x.steps), rest: num(x.rest), active: num(x.active), sleep: num(x.sleep), hr: num(x.hr)
         };
       });
     });
@@ -1392,6 +1411,7 @@ var XP = (function () {
     ["Bilan semaine", "Écart kcal / prot. vs cible", "Moyenne de la semaine moins l'objectif journalier (négatif = sous l'objectif)."],
     ["Bilan semaine", "Dépense Garmin moy. (kcal)", "Dépense totale moyenne par jour (repos + activité)."],
     ["Bilan semaine", "Bilan kcal moy.", "Moyenne de (calories mangées − dépense totale) sur les jours où les deux existent. Négatif = déficit."],
+    ["Bilan semaine", "Sommeil moy. (h), FC repos moy. (bpm)", "Moyennes sur les nuits et les jours renseignés de la semaine."],
     ["Bilan semaine", "Poids moy. (kg), Δ poids vs sem. préc. (kg)", "Moyenne des pesées de la semaine, et écart avec la moyenne de la semaine précédente."],
     ["Bilan semaine", "Séances, Séries, Reps, Volume (kg)", "Totaux d'entraînement de la semaine (séries de travail uniquement)."],
     ["Bilan semaine", "Séries par muscle principal, par semaine", "Tableau sous le bilan : nombre de séries où le muscle est le muscle principal de l'exercice."],
@@ -1402,6 +1422,8 @@ var XP = (function () {
     ["Repas", "Dépense Garmin (kcal)", "Dépense énergétique totale de la journée mesurée par la montre Garmin (repos + activité)."],
     ["Repas", "Dont repos / Dont activité (kcal)", "Détail de la dépense quand il vient d'Apple Santé. Le repos est une valeur fixe calculée par la montre ; l'activité varie avec les pas et les séances."],
     ["Repas", "Pas", "Nombre de pas de la journée."],
+    ["Repas", "Sommeil (h)", "Durée de sommeil de la nuit d'après l'export Santé, en heures décimales (7,5 = 7 h 30)."],
+    ["Repas", "FC repos (bpm)", "Fréquence cardiaque au repos, moyenne de la journée, en battements par minute. Une hausse durable au-dessus de sa moyenne signale souvent fatigue, stress ou début de maladie."],
     ["Repas", "Bilan kcal (apport − dépense)", "Formule : Calories − Dépense. Négatif = déficit calorique."],
     ["Repas", "% prot., % gluc., % lip.", "Part de chaque macronutriment dans les calories, avec 4 kcal/g pour protéines et glucides, 9 kcal/g pour lipides."],
     ["Repas", "Prot. / kg (g/kg)", "Protéines du jour divisées par la dernière pesée connue."],
@@ -1423,7 +1445,7 @@ var XP = (function () {
   ];
   var RULES = [
     "Cellule vide = donnée absente (jour non renseigné, pas de pesée), pas zéro. Les moyennes ne comptent que les jours renseignés.",
-    "Journée incomplète : le jour de l'import, les repas ne sont pas pris ; les pas et la dépense ne sont pas pris ce jour-là ni les jours à moins de 30 kcal d'énergie active (montre pas encore synchronisée). Ces cellules restent vides jusqu'à un import plus récent. La pesée est toujours gardée.",
+    "Journée incomplète : le jour de l'import, les repas ne sont pas pris ; les pas, la dépense et la FC au repos ne sont pas pris ce jour-là ni les jours à moins de 30 kcal d'énergie active (montre pas encore synchronisée). Ces cellules restent vides jusqu'à un import plus récent. La pesée et le sommeil de la nuit sont toujours gardés.",
     "Séries d'échauffement exclues. Les exercices notés « sautés » dans GymBook sont exclus : la playlist contient tous les exercices et ceux qui ne sont pas choisis s'enregistrent comme sautés, ce ne sont pas des séances manquées.",
     "Séries par muscle : une série compte pour chacun des muscles principaux de l'exercice (et, à part, pour chacun des muscles secondaires).",
     "Équivalent graisse du Résumé : bilan cumulé ÷ 7 700 kcal par kg, approximation courante et grossière.",
@@ -1521,6 +1543,8 @@ var XP = (function () {
     line("Dépense Garmin", r0(avg(days, "burn")), "kcal", "#,##0");
     line("Bilan (apport − dépense)", r0(avg(bals, "balance")), "kcal", "+#,##0;-#,##0;0");
     line("Pas", r0(avg(days, "steps")), "pas", "#,##0");
+    if (avg(days, "sleep") !== null) line("Sommeil", r2(avg(days, "sleep")), "h par nuit", "0.00");
+    if (avg(days, "hr") !== null) line("FC au repos", r0(avg(days, "hr")), "bpm", "0");
     line("Bilan cumulé", r0(cum), "kcal", "+#,##0;-#,##0;0");
     line("Équivalent graisse (7 700 kcal/kg)", r2(-cum / KCAL_PER_KG), "kg perdus (estimation)", "0.00");
     r++; section(wr, r++, "Entraînement");
@@ -1555,14 +1579,14 @@ var XP = (function () {
       { h: "Protéines moy. (g)", k: "p", w: 11, fmt: "0.0" }, { h: "Écart prot. vs cible (g)", k: "ep", w: 12, fmt: "+0.0;-0.0;0.0" },
       { h: "Glucides moy. (g)", k: "c", w: 10, fmt: "0.0" }, { h: "Lipides moy. (g)", k: "f", w: 10, fmt: "0.0" }, { h: "Fibres moy. (g)", k: "fi", w: 9, fmt: "0.0" },
       { h: "Dépense Garmin moy. (kcal)", k: "b", w: 12, fmt: "#,##0" }, { h: "Bilan kcal moy.", k: "bl", w: 10, fmt: "+#,##0;-#,##0;0" },
-      { h: "Pas moy.", k: "s", w: 9, fmt: "#,##0" }, { h: "Poids moy. (kg)", k: "w", w: 9, fmt: "0.00" }, { h: "Δ poids vs sem. préc. (kg)", k: "dw", w: 11, fmt: "+0.00;-0.00;0.00" },
+      { h: "Pas moy.", k: "s", w: 9, fmt: "#,##0" }, { h: "Sommeil moy. (h)", k: "so", w: 9, fmt: "0.00" }, { h: "FC repos moy. (bpm)", k: "fc", w: 9, fmt: "0" }, { h: "Poids moy. (kg)", k: "w", w: 9, fmt: "0.00" }, { h: "Δ poids vs sem. préc. (kg)", k: "dw", w: 11, fmt: "+0.00;-0.00;0.00" },
       { h: "Séances", k: "se", w: 8 }, { h: "Séries", k: "sr", w: 8 }, { h: "Reps", k: "rp", w: 8, fmt: "#,##0" }, { h: "Volume (kg)", k: "v", w: 11, fmt: "#,##0" }
     ], weeks.map(function (x, i) {
       var prev = i ? weeks[i - 1] : null;
       return {
-        m: jsDate(x.monday), n: "S" + isoWeek(x.monday), j: x.dd.length, k: r0(x.kcal), ek: x.kcal === null ? null : r0(x.kcal - T.kcal),
+        m: jsDate(x.monday), n: "S" + isoWeek(x.monday), j: x.dd.filter(function (d) { return d.kcal !== null || d.weight !== null; }).length, k: r0(x.kcal), ek: x.kcal === null ? null : r0(x.kcal - T.kcal),
         p: r1(x.prot), ep: x.prot === null ? null : r1(x.prot - T.prot), c: r1(avg(x.dd, "carb")), f: r1(avg(x.dd, "fat")), fi: r1(avg(x.dd, "fiber")),
-        b: r0(avg(x.dd, "burn")), bl: r0(x.bal), s: r0(avg(x.dd, "steps")), w: r2(x.weight),
+        b: r0(avg(x.dd, "burn")), bl: r0(x.bal), s: r0(avg(x.dd, "steps")), so: r2(avg(x.dd, "sleep")), fc: r0(avg(x.dd, "hr")), w: r2(x.weight),
         dw: prev && prev.weight !== null && x.weight !== null ? r2(x.weight - prev.weight) : null,
         se: x.ss.length, sr: x.st.length, rp: sum(x.st, "reps"), v: r0(sum(x.st, "volume"))
       };
@@ -1588,14 +1612,14 @@ var XP = (function () {
     table(wsR, [
       { h: "Date", k: "d", w: 12, fmt: "dd/mm/yyyy" }, { h: "Jour", k: "jd", w: 6 }, { h: "Calories (kcal)", k: "k", w: 10, fmt: "#,##0" }, { h: "Protéines (g)", k: "p", w: 10, fmt: "0.0" },
       { h: "Glucides (g)", k: "c", w: 10, fmt: "0.0" }, { h: "Lipides (g)", k: "f", w: 10, fmt: "0.0" }, { h: "Fibres (g)", k: "fi", w: 9, fmt: "0.0" },
-      { h: "Poids (kg)", k: "w", w: 9, fmt: "0.00" }, { h: "Dépense Garmin (kcal)", k: "b", w: 11, fmt: "#,##0" }, { h: "Dont repos (kcal)", k: "rs", w: 9, fmt: "#,##0" }, { h: "Dont activité (kcal)", k: "ac", w: 9, fmt: "#,##0" }, { h: "Pas", k: "s", w: 9, fmt: "#,##0" },
+      { h: "Poids (kg)", k: "w", w: 9, fmt: "0.00" }, { h: "Dépense Garmin (kcal)", k: "b", w: 11, fmt: "#,##0" }, { h: "Dont repos (kcal)", k: "rs", w: 9, fmt: "#,##0" }, { h: "Dont activité (kcal)", k: "ac", w: 9, fmt: "#,##0" }, { h: "Pas", k: "s", w: 9, fmt: "#,##0" }, { h: "Sommeil (h)", k: "so", w: 9, fmt: "0.00" }, { h: "FC repos (bpm)", k: "fc", w: 9, fmt: "0" },
       { h: "Bilan kcal (apport − dépense)", k: "bl", w: 12, fmt: "+#,##0;-#,##0;0" }, { h: "% prot.", k: "pp", w: 8, fmt: "0%" }, { h: "% gluc.", k: "pc", w: 8, fmt: "0%" },
       { h: "% lip.", k: "pf", w: 8, fmt: "0%" }, { h: "Prot. / kg (g/kg)", k: "pk", w: 9, fmt: "0.00" }
     ], days.map(function (d, i) {
       var n = i + 2, kp = d.prot * 4, kc = d.carb * 4, kf = d.fat * 9, t = kp + kc + kf, lw2 = lastWeight(days, d.day, model.start);
       var ok = d.prot !== null && d.carb !== null && d.fat !== null && t;
       return {
-        d: jsDate(d.day), jd: ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."][jsDate(d.day).getUTCDay()], k: d.kcal, p: d.prot, c: d.carb, f: d.fat, fi: d.fiber, w: d.weight, b: d.burn, rs: d.rest === undefined ? null : d.rest, ac: d.active === undefined ? null : d.active, s: d.steps,
+        d: jsDate(d.day), jd: ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."][jsDate(d.day).getUTCDay()], k: d.kcal, p: d.prot, c: d.carb, f: d.fat, fi: d.fiber, w: d.weight, b: d.burn, rs: d.rest === undefined ? null : d.rest, ac: d.active === undefined ? null : d.active, s: d.steps, so: d.sleep === undefined ? null : d.sleep, fc: d.hr === undefined ? null : d.hr,
         bl: d.balance === null ? null : { formula: "C" + n + "-I" + n, result: d.balance },
         pp: ok ? { formula: "D" + n + "*4/(D" + n + "*4+E" + n + "*4+F" + n + "*9)", result: kp / t } : null,
         pc: ok ? { formula: "E" + n + "*4/(D" + n + "*4+E" + n + "*4+F" + n + "*9)", result: kc / t } : null,
@@ -1936,6 +1960,9 @@ var BODY = (function () {
   function plural(n, s, p) { return n > 1 ? (p || s + "s") : s; }
   function tonnes(kg) { return kg >= 1000 ? fmt(kg / 1000, 1) + " t" : fmt(kg) + " kg"; }
   function dur(min) { if (min === null || min === undefined) return "–"; var h = Math.floor(min / 60), m = min % 60; return h ? h + " h " + pad(m) : m + " min"; }
+  // sommeil : heures décimales -> « 7 h 43 » ; « 7h43 » dans les cases du calendrier
+  function hm(v) { if (v === null || v === undefined || !isFinite(v)) return "–"; var m = Math.round(v * 60); return Math.floor(m / 60) + " h " + pad(m % 60); }
+  function hmc(v) { var m = Math.round(v * 60); return Math.floor(m / 60) + "h" + pad(m % 60); }
 
   /* ---------- Stockage local (facultatif) ---------- */
   function sget(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }
@@ -2004,7 +2031,7 @@ var BODY = (function () {
       var done = sets.filter(function (s) { return s.done; });
       var bal = days.filter(function (d) { return d.balance !== null; });
       out.push({
-        monday: w, nDays: days.length,
+        monday: w, nDays: days.filter(function (d) { return d.kcal !== null || d.weight !== null; }).length, sleep: avg(days, "sleep"), hr: avg(days, "hr"),
         kcal: avg(days, "kcal"), prot: avg(days, "prot"), carb: avg(days, "carb"), fat: avg(days, "fat"), fiber: avg(days, "fiber"),
         burn: avg(days, "burn"), balance: avg(bal, "balance"), steps: avg(days, "steps"), weight: avg(days, "weight"),
         sessions: ses.length, doneSets: done.length, skipped: sum(sets, "skipped"), volume: sum(done, "volume"),
@@ -2328,9 +2355,16 @@ var BODY = (function () {
      Grille de bulles colorées selon la donnée choisie (calories, protéines, bilan, pas),
      marqueurs de séance et de pesée, anneau de sélection qui glisse d'un jour à l'autre,
      et panneau de détail du jour choisi. Toucher un jour suffit : plus besoin d'infobulle. */
-  var CAL_METRICS = [["kcal", "Calories"], ["prot", "Protéines"], ["bal", "Bilan"], ["steps", "Pas"]];
-  var CAL_KEY = "suivi-repas-entrainement:jour-par-jour", CAL_RO = null;
-  function calMetric() { var v = sget(CAL_KEY); return CAL_METRICS.some(function (x) { return x[0] === v; }) ? v : "kcal"; }
+  var CAL_BASE = [["kcal", "Calories"], ["prot", "Protéines"], ["bal", "Bilan"], ["steps", "Pas"]];
+  var CAL_KEY = "suivi-repas-entrainement:jour-par-jour", CAL_RO = null, CAL_CTX = { hr: null };
+  // sommeil et FC proposés seulement quand l'export Santé les contient
+  function calMetrics() {
+    var m = state.model, out = CAL_BASE.slice();
+    if (m && m.days.some(function (d) { return d.sleep !== null; })) out.push(["sleep", "Sommeil"]);
+    if (m && m.days.some(function (d) { return d.hr !== null; })) out.push(["hr", "FC"]);
+    return out;
+  }
+  function calMetric() { var v = sget(CAL_KEY); return calMetrics().some(function (x) { return x[0] === v; }) ? v : "kcal"; }
   function kfmt(v) { return Math.abs(v) >= 1000 ? fmt(v / 1000, 1) + "k" : fmt(v); }
   function calCell(rec, metric, T, C) {
     var mix = function (v, a) { return "color-mix(in oklab, var(" + v + ") " + Math.round(a) + "%, var(--surface))"; };
@@ -2345,6 +2379,16 @@ var BODY = (function () {
       if (rec.balance === null) return none;
       var b = rec.balance, ab = Math.min(1, Math.abs(b) / 1200);
       return { bg: Math.abs(b) < 100 ? "var(--cal-mid)" : mix(b < 0 ? "--d1" : "--d2", 16 + ab * 48), v: sfmt(b), vc: (b > 0 ? "+" : b < 0 ? "−" : "") + kfmt(Math.abs(b)), hit: false };
+    }
+    if (metric === "sleep") {
+      if (rec.sleep === null) return none;
+      var g = C.sleep || 7.5, q = rec.sleep / g;
+      return { bg: rec.sleep < 6 ? mix("--d2", 20 + Math.min(1, (6 - rec.sleep) / 2) * 40) : mix("--d6", 12 + Math.min(1.1, q) * 46), v: hm(rec.sleep), vc: hmc(rec.sleep), hit: rec.sleep >= g };
+    }
+    if (metric === "hr") {
+      if (rec.hr === null) return none;
+      var base = CAL_CTX.hr === null ? rec.hr : CAL_CTX.hr, dh = rec.hr - base, ah = Math.min(1, Math.abs(dh) / 6);
+      return { bg: Math.abs(dh) < 1.5 ? "var(--cal-mid)" : mix(dh > 0 ? "--d7" : "--d1", 16 + ah * 46), v: fmt(rec.hr) + " bpm", vc: fmt(rec.hr), hit: false };
     }
     if (metric === "steps") {
       if (rec.steps === null) return none;
@@ -2361,6 +2405,8 @@ var BODY = (function () {
     var scale;
     if (metric === "prot") scale = '<span>peu</span>' + sw([mix("--d2", 14), mix("--d2", 30), mix("--d2", 46), mix("--d2", 62)]) + '<span>cible ' + fmt(T.prot) + ' g</span><span class="dk"><i class="dk-hit"></i>cible atteinte</span>';
     else if (metric === "bal") scale = '<span>déficit</span>' + sw([mix("--d1", 64), mix("--d1", 34), "var(--cal-mid)", mix("--d2", 34), mix("--d2", 64)]) + '<span>surplus</span>';
+    else if (metric === "sleep") scale = '<span>moins de 6 h</span>' + sw([mix("--d2", 46), mix("--d6", 30), mix("--d6", 46), mix("--d6", 62)]) + '<span>' + hm(C.sleep || 7.5) + '</span><span class="dk"><i class="dk-hit"></i>objectif atteint</span>';
+    else if (metric === "hr") scale = '<span>plus basse</span>' + sw([mix("--d1", 58), mix("--d1", 30), "var(--cal-mid)", mix("--d7", 30), mix("--d7", 58)]) + '<span>plus haute</span><span class="dk">gris : moyenne de la période' + (CAL_CTX.hr !== null ? ", " + fmt(CAL_CTX.hr) + " bpm" : "") + '</span>';
     else if (metric === "steps") scale = '<span>peu</span>' + sw([mix("--d3", 14), mix("--d3", 30), mix("--d3", 46), mix("--d3", 62)]) + '<span>' + fmt(C.steps || 10000) + ' pas</span><span class="dk"><i class="dk-hit"></i>objectif atteint</span>';
     else scale = '<span>sous la cible</span>' + sw([mix("--d1", 64), mix("--d1", 34), "var(--cal-mid)", mix("--d2", 34), mix("--d2", 64)]) + '<span>au-dessus</span><span class="dk">gris : à ±5 %</span>';
     return scale + '<span class="dk"><i class="dk-s"></i>séance</span><span class="dk"><i class="dk-w"></i>pesée</span>';
@@ -2387,6 +2433,11 @@ var BODY = (function () {
     if (rec && rec.steps !== null) tiles.push(["Pas", fmt(rec.steps), C.steps ? fmt(rec.steps / C.steps * 100) + " % de l'objectif" : "", C.steps ? gaugeHTML(rec.steps, C.steps) : ""]);
     if (rec && rec.burn !== null) tiles.push(["Dépense", fmt(rec.burn) + " kcal", rec.rest !== null && rec.active !== null ? fmt(rec.rest) + " repos + " + fmt(rec.active) + " activité" : "", ""]);
     if (rec && rec.balance !== null) tiles.push(["Bilan", sfmt(rec.balance) + " kcal", rec.balance < 0 ? "déficit" : "surplus", ""]);
+    if (rec && rec.sleep !== null) tiles.push(["Sommeil", hm(rec.sleep), "objectif " + hm(C.sleep), gaugeHTML(rec.sleep, C.sleep)]);
+    if (rec && rec.hr !== null) {
+      var hb = avg(m.days.filter(function (x) { return x.hr !== null && x.day < d && x.day >= d - 28; }), "hr"), dh = hb === null ? null : rec.hr - hb;
+      tiles.push(["FC au repos", fmt(rec.hr) + " bpm", dh === null ? "" : Math.abs(dh) < 1 ? "comme les 4 semaines d'avant" : sfmt(dh) + " bpm vs les 4 semaines d'avant", ""]);
+    }
     ses.forEach(function (s) { tiles.push(["Séance", esc(s.name), s.doneSets + " séries · " + tonnes(s.volume) + (s.minutes ? " · " + dur(s.minutes) : ""), ""]); });
     if (tiles.length) h += '<div class="dd-tiles">' + tiles.map(function (x) { return '<div class="dd-t"><span>' + x[0] + '</span><b>' + x[1] + '</b>' + (x[3] || "") + (x[2] ? '<small>' + x[2] + '</small>' : "") + '</div>'; }).join("") + '</div>';
     return h;
@@ -2394,6 +2445,7 @@ var BODY = (function () {
   function calendarHTML(sl) {
     var m = state.model, T = m.targets, C = state.cfg || cfg(), metric = calMetric();
     var byDay = {}; m.days.forEach(function (d) { byDay[d.day] = d; });
+    CAL_CTX.hr = avg(sl.days.filter(function (d) { return d.hr !== null; }), "hr");
     var sesBy = {}; m.sessions.forEach(function (s) { (sesBy[s.day] = sesBy[s.day] || []).push(s); });
     // jour choisi : celui gardé s'il est dans la période, sinon le dernier jour avec des données
     var sel = state.calDay;
@@ -2401,7 +2453,7 @@ var BODY = (function () {
       sel = null; for (var dd = sl.d1; dd >= sl.d0; dd--) if (byDay[dd] || sesBy[dd]) { sel = dd; break; }
     }
     state.calDay = sel;
-    var h = '<div class="seg seg-sm dseg" role="radiogroup" aria-label="Donnée affichée" id="calMetric">' + CAL_METRICS.map(function (x) {
+    var h = '<div class="seg seg-sm dseg" role="radiogroup" aria-label="Donnée affichée" id="calMetric">' + calMetrics().map(function (x) {
       return '<button type="button" role="radio" data-m="' + x[0] + '" aria-checked="' + (x[0] === metric ? "true" : "false") + '">' + x[1] + '</button>';
     }).join("") + '</div>';
     h += '<div class="dwrap"><div class="dleft"><div class="dcal" role="group" aria-label="Jour par jour"><div class="dhd"></div>' + ["L", "M", "M", "J", "V", "S", "D"].map(function (x) { return '<div class="dhd">' + x + '</div>'; }).join("");
@@ -2415,6 +2467,8 @@ var BODY = (function () {
         if (rec && rec.kcal !== null) lab += ", " + fmt(rec.kcal) + " kcal";
         if (rec && rec.prot !== null) lab += ", " + fmt(rec.prot) + " g de protéines";
         if (rec && rec.weight !== null) lab += ", pesée " + fmt(rec.weight, 1) + " kg";
+        if (rec && rec.sleep !== null) lab += ", sommeil " + hm(rec.sleep);
+        if (rec && rec.hr !== null) lab += ", FC au repos " + fmt(rec.hr) + " bpm";
         if (ses.length) lab += ", séance " + ses.map(function (s) { return s.name; }).join(" et ");
         h += '<button type="button" class="dcell' + (c.hit ? " hit" : "") + '" data-day="' + d + '" style="--i:' + i + ';background-color:' + c.bg + '" aria-pressed="' + (d === sel ? "true" : "false") + '" aria-label="' + esc(lab) + '">' +
           '<span class="dn">' + D(d).getUTCDate() + '</span><b class="dv">' + c.v + '</b><b class="dvc">' + c.vc + '</b>' +
@@ -2739,7 +2793,7 @@ var BODY = (function () {
   function renderWeeks(sl) {
     var el = $("#p-semaines"), m = state.model, T = m.targets;
     if (!sl) { el.innerHTML = '<div class="card empty">Aucune donnée.</div>'; return; }
-    var ws = weeksOf(sl);
+    var ws = weeksOf(sl), hasS = m.days.some(function (d) { return d.sleep !== null; }), hasH = m.days.some(function (d) { return d.hr !== null; });
     var st = function (v, good, warn) { return v === null ? "" : '<i class="' + (good ? "good" : warn ? "warn" : "bad") + '"></i>'; };
     var rows = ws.map(function (w, i) {
       var prev = i > 0 ? ws[i - 1] : null;
@@ -2748,11 +2802,11 @@ var BODY = (function () {
       return '<tr><td><b>S' + isoWeek(w.monday) + '</b> <span class="dim">lun. ' + dShort(w.monday) + '</span></td><td>' + w.nDays + '/7</td>' +
         '<td>' + fmt(w.kcal) + '</td><td><span class="pill">' + st(dk, dk !== null && Math.abs(dk) <= T.kcal * 0.1, dk !== null && Math.abs(dk) <= T.kcal * 0.2) + sfmt(dk) + '</span></td>' +
         '<td>' + fmt(w.prot) + '</td><td><span class="pill">' + st(dp, dp !== null && dp >= 0, dp !== null && dp >= -T.prot * 0.15) + sfmt(dp) + '</span></td>' +
-        '<td>' + fmt(w.fiber, 1) + '</td><td>' + fmt(w.steps) + '</td><td>' + fmt(w.burn) + '</td><td>' + sfmt(w.balance) + '</td>' +
+        '<td>' + fmt(w.fiber, 1) + '</td><td>' + fmt(w.steps) + '</td>' + (hasS ? '<td>' + (w.sleep === null ? '<span class="dim">–</span>' : hm(w.sleep)) + '</td>' : "") + (hasH ? '<td>' + fmt(w.hr) + '</td>' : "") + '<td>' + fmt(w.burn) + '</td><td>' + sfmt(w.balance) + '</td>' +
         '<td>' + fmt(w.weight, 2) + '</td><td>' + (dW === null ? '<span class="dim">–</span>' : sfmt(dW, 2)) + '</td>' +
         '<td>' + w.sessions + '</td><td>' + w.doneSets + '</td><td>' + tonnes(w.volume) + '</td></tr>';
     }).join("");
-    var table = '<div class="tscroll"><table class="tbl"><thead><tr><th>Semaine</th><th>Jours</th><th>Kcal moy.</th><th>vs cible</th><th>Prot. moy.</th><th>vs cible</th><th>Fibres</th><th>Pas</th><th>Dépense</th><th>Bilan moy.</th><th>Poids moy.</th><th>Δ poids</th><th>Séances</th><th>Séries</th><th>Volume</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+    var table = '<div class="tscroll"><table class="tbl"><thead><tr><th>Semaine</th><th>Jours</th><th>Kcal moy.</th><th>vs cible</th><th>Prot. moy.</th><th>vs cible</th><th>Fibres</th><th>Pas</th>' + (hasS ? '<th>Sommeil</th>' : "") + (hasH ? '<th>FC repos</th>' : "") + '<th>Dépense</th><th>Bilan moy.</th><th>Poids moy.</th><th>Δ poids</th><th>Séances</th><th>Séries</th><th>Volume</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
       '<p class="note">Moyennes calculées sur les jours saisis de chaque semaine (lundi au dimanche). Le bilan ne compte que les jours avec une dépense Garmin.</p>';
 
     var names = MUSCLES.slice();
@@ -3295,7 +3349,8 @@ var BODY = (function () {
           var notes = [];
           if (hr.partialFood.length) notes.push("repas du " + hr.partialFood.map(dShort).join(", ") + " pas pris (journée en cours)");
           if (hr.partialAct.length) notes.push("pas et dépense du " + hr.partialAct.map(dShort).join(", ") + " pas pris (moins de 30 kcal d'activité, montre pas encore synchronisée)");
-          msgs.push(withFood.length + " " + plural(withFood.length, "jour") + " de repas (Santé)" + (notes.length ? " ; " + notes.join(" ; ") : ""));
+          var nS = hr.days.filter(function (x) { return x.sleep !== null; }).length, nH = hr.days.filter(function (x) { return x.hr !== null; }).length;
+          msgs.push(withFood.length + " " + plural(withFood.length, "jour") + " de repas (Santé)" + (nS ? ", sommeil sur " + nS + " " + plural(nS, "nuit") : "") + (nH ? ", FC au repos sur " + nH + " " + plural(nH, "jour") : "") + (notes.length ? " ; " + notes.join(" ; ") : ""));
         });
       });
       if (gym) p = p.then(function () {
@@ -3373,7 +3428,7 @@ var BODY = (function () {
     var n = function (v, d) { v = +v; return isFinite(v) && v > 0 ? v : d; };
     return {
       kcal: n(t.kcal, 2250), prot: n(t.prot, 180), fiber: n(r.fiber, 30), steps: n(r.steps, 0), sessions: n(r.sessions, 4),
-      rate: n(r.rate, 0.7), repMax: n(r.repMax, 12), goal: m.goal ? n(m.goal.weight, 0) : 0, phase: PHASES[m.phase] ? m.phase : "seche"
+      rate: n(r.rate, 0.7), repMax: n(r.repMax, 12), sleep: Math.min(12, Math.max(4, n(r.sleep, 7.5))), goal: m.goal ? n(m.goal.weight, 0) : 0, phase: PHASES[m.phase] ? m.phase : "seche"
     };
   }
   function add(a, b) { return a + b; }
@@ -3603,6 +3658,11 @@ var BODY = (function () {
       '<path class="marea" d="' + d + 'L' + xy[xy.length - 1][0].toFixed(1) + ',' + H + 'L' + xy[0][0].toFixed(1) + ',' + H + 'Z" style="fill:' + color + '"/>' +
       '<path class="mline" d="' + d + '" style="stroke:' + color + '"/></svg></div>';
   }
+  function hrTrend(list) {
+    if (list.length < 7) return null;
+    var last = list.slice(-3), base = list.slice(0, -3);
+    return { last: avg(last, "hr"), base: avg(base, "hr"), up: avg(last, "hr") - avg(base, "hr"), to: last[last.length - 1].day };
+  }
   function labelHTML(sl) {
     var m = state.model, C = state.cfg, days = sl.days, food = days.filter(function (d) { return d.kcal !== null; });
     var P = sl.prev && sl.prev.days.filter(function (d) { return d.kcal !== null; }).length >= 3 ? sl.prev : null;
@@ -3657,6 +3717,22 @@ var BODY = (function () {
     // pas
     tiles.splice(4, 0, tile("t-steps", "Pas", "var(--d3)", sA === null ? "–" : fmt(sA), "", chip(dl("steps"), "up", 0, 150), C.steps ? fmt(sA / C.steps * 100) + " % de l'objectif" : "par jour",
       miniBars(series(function (r) { return { v: r ? r.steps : null, c: "var(--d3)" }; }), C.steps || 0)));
+    // sommeil : barres violettes, plus pâles sous l'objectif, orange sous 6 h
+    var slp = days.filter(function (d) { return d.sleep !== null; }), slA = avg(slp, "sleep");
+    if (slp.length) {
+      var short6 = slp.filter(function (d) { return d.sleep < 6; }).length, okS = slp.filter(function (d) { return d.sleep >= C.sleep; }).length, dS = dl("sleep");
+      var chipS = !dS ? "" : Math.abs(dS.d) * 60 <= 10 ? '<span class="dchip">= stable</span>' : '<span class="dchip ' + (dS.d > 0 ? "good" : "bad") + '">' + (dS.d > 0 ? "▲ " : "▼ ") + fmt(Math.abs(dS.d) * 60) + " min</span>";
+      var mS = Math.round(slA * 60);
+      tiles.push(tile("t-sleep", "Sommeil", "var(--d6)", Math.floor(mS / 60) + "<small>h</small>" + pad(mS % 60), "", chipS, "objectif " + hm(C.sleep) + " · " + (short6 ? short6 + " " + plural(short6, "nuit") + " sous 6 h" : okS + "/" + slp.length + " nuits"),
+        miniBars(series(function (r) { var v = r ? r.sleep : null; return { v: v, c: v === null ? "" : v < 6 ? "var(--d2)" : v >= C.sleep ? "var(--d6)" : "color-mix(in oklab, var(--d6) 50%, var(--surface))" }; }), C.sleep)));
+    }
+    // FC au repos : courbe ; plus basse = mieux, une hausse de quelques jours signale la fatigue
+    var hrs = days.filter(function (d) { return d.hr !== null; }), hA = avg(hrs, "hr");
+    if (hrs.length) {
+      var hT = hrTrend(hrs);
+      tiles.push(tile("t-hr", "FC repos", "var(--d7)", fmt(hA), "bpm", chip(dl("hr"), "down", 0, 1), hT && hT.up >= 3 ? "en hausse : " + fmt(hT.last) + " bpm ces 3 jours" : "de " + fmt(Math.min.apply(null, hrs.map(function (d) { return d.hr; }))) + " à " + fmt(Math.max.apply(null, hrs.map(function (d) { return d.hr; }))) + " bpm",
+        miniLine(series(function (r) { return r ? r.hr : null; }), "var(--d7)")));
+    }
     // séances : barres par semaine, avec l'objectif hebdomadaire
     var wk = [];
     for (var w = SR.monday(sl.d0); w <= sl.d1; w += 7) {
@@ -3667,7 +3743,7 @@ var BODY = (function () {
     var h = '<div class="label avg" role="group" aria-label="Valeurs moyennes par jour"><div class="label-t">Valeurs moyennes par jour</div>' +
       '<div class="label-s">' + periodName(sl).replace(/^d/, "D") + ", " + food.length + " " + plural(food.length, "jour") + " de repas " + plural(food.length, "saisi") + '</div>' +
       '<div class="avg-grid">' + tiles.join("") + '</div>' +
-      '<div class="label-foot">Objectifs : ' + fmt(C.kcal) + " kcal, " + fmt(C.prot) + " g de protéines, " + fmt(C.fiber) + " g de fibres" + (C.steps ? ", " + fmt(C.steps) + " pas" : "") + " et " + fmt(C.sessions) + " " + plural(C.sessions, "séance") + " par semaine. Pointillés : la cible." +
+      '<div class="label-foot">Objectifs : ' + fmt(C.kcal) + " kcal, " + fmt(C.prot) + " g de protéines, " + fmt(C.fiber) + " g de fibres" + (C.steps ? ", " + fmt(C.steps) + " pas" : "") + (slp.length ? ", " + hm(C.sleep) + " de sommeil" : "") + " et " + fmt(C.sessions) + " " + plural(C.sessions, "séance") + " par semaine. Pointillés : la cible." +
       (P ? " Flèches : écart avec les " + sl.nDays + " jours précédents, en vert quand ça va dans le bon sens." : "") + '</div></div>';
     return h;
   }
@@ -3685,6 +3761,7 @@ var BODY = (function () {
       r("Jours à " + fmt(C.prot) + " g de protéines ou plus", okP, withP.length, streak > 1 ? "série en cours : " + streak + " jours" : "") +
       r("Jours à ±10 % de " + fmt(C.kcal) + " kcal", near, food.length) +
       r("Pesées", sl.weigh.length, sl.nDays) +
+      (function () { var ws = days.filter(function (d) { return d.sleep !== null; }); return ws.length ? r("Nuits à " + hm(C.sleep) + " de sommeil ou plus", ws.filter(function (d) { return d.sleep >= C.sleep; }).length, ws.length) : ""; })() +
       r("Séances", sl.sessions.length, goalS, "objectif " + fmt(C.sessions) + " par semaine") + '</div>';
   }
 
@@ -3714,6 +3791,18 @@ var BODY = (function () {
     if (withF.length) {
       var fAvg = avg(withF, "fiber");
       out.push({ s: fAvg >= C.fiber ? "good" : fAvg >= C.fiber * 0.7 ? "warn" : "bad", k: "Fibres", t: fmt(fAvg) + " g par jour en moyenne sur " + withF.length + " " + plural(withF.length, "jour") + " " + plural(withF.length, "renseigné") + ", pour un repère de " + fmt(C.fiber) + " g." });
+    }
+    var withS = days.filter(function (d) { return d.sleep !== null; });
+    if (withS.length >= 3) {
+      var sAvg = avg(withS, "sleep"), s6 = withS.filter(function (d) { return d.sleep < 6; }).length, sOk = withS.filter(function (d) { return d.sleep >= C.sleep; }).length;
+      out.push({ s: sAvg >= C.sleep ? "good" : sAvg >= C.sleep - 0.75 ? "warn" : "bad", k: "Sommeil", t: hm(sAvg) + " par nuit en moyenne sur " + withS.length + " " + plural(withS.length, "nuit") + ", pour un objectif de " + hm(C.sleep) + ". " + sOk + " " + plural(sOk, "nuit") + " à l'objectif" + (s6 ? ", " + s6 + " sous 6 h" : "") + "." + (C.phase === "seche" && sAvg < C.sleep ? " En sèche, les nuits courtes favorisent la faim et la perte de muscle." : "") });
+    }
+    var withH = days.filter(function (d) { return d.hr !== null; });
+    if (withH.length >= 5) {
+      var hAvg = avg(withH, "hr"), hT = hrTrend(withH), prevH = sl.prev ? avg(sl.prev.days.filter(function (d) { return d.hr !== null; }), "hr") : null;
+      var hTxt = fmt(hAvg) + " bpm en moyenne" + (prevH !== null && Math.abs(hAvg - prevH) >= 1 ? ", " + sfmt(hAvg - prevH) + " bpm par rapport aux " + sl.nDays + " jours d'avant" : "") + ".";
+      if (hT && hT.up >= 3) out.push({ s: "warn", k: "FC au repos", t: hTxt + " Les 3 derniers jours renseignés (jusqu'au " + dShort(hT.to) + ") : " + fmt(hT.last) + " bpm, soit " + sfmt(hT.up) + " bpm au-dessus des jours d'avant. Fatigue, manque de sommeil, stress ou début de maladie sont possibles : si ça dure, allège l'entraînement ou le déficit." });
+      else out.push({ s: prevH !== null && hAvg - prevH <= -1.5 ? "good" : "info", k: "FC au repos", t: hTxt + (prevH !== null && hAvg - prevH <= -1.5 ? " En baisse : plutôt bon signe de forme et de récupération." : " Stable ces derniers jours.") });
     }
     var we = days.filter(function (d) { var w = SR.weekday(d.day); return d.kcal !== null && (w === 0 || w === 6); }), wd = days.filter(function (d) { var w = SR.weekday(d.day); return d.kcal !== null && w > 0 && w < 6; });
     if (we.length >= 2 && wd.length >= 4) {
@@ -4128,10 +4217,10 @@ var BODY = (function () {
 
   /* ---------- Historique : semaines et bilan en texte ---------- */
   // Consignes pour l'IA, adaptées à la phase en cours
-  function aiPrompt(isAll) {
+  function aiPrompt(isAll, rec) {
     var C = state.cfg, ph = C.phase, P = [];
     P.push("CONSIGNES POUR L'IA");
-    P.push("Tu es un coach expert en musculation orientée hypertrophie et en nutrition sportive, rigoureux et factuel. Analyse " + (isAll ? "toute la période" : "la semaine") + " de données ci-dessous (export de mon application de suivi : repas et poids depuis Apple Santé, dépense mesurée par une montre, séances GymBook série par série).");
+    P.push("Tu es un coach expert en musculation orientée hypertrophie et en nutrition sportive, rigoureux et factuel. Analyse " + (isAll ? "toute la période" : "la semaine") + " de données ci-dessous (export de mon application de suivi : repas et poids depuis Apple Santé" + (rec ? ", sommeil et fréquence cardiaque au repos" : "") + ", dépense mesurée par une montre, séances GymBook série par série).");
     if (ph === "seche") P.push("Je suis en SÈCHE : l'objectif est de perdre du gras en gardant un maximum de muscle. Repères : perte de 0,5 à 1 % du poids par semaine, protéines 2 à 2,5 g/kg, garder des charges lourdes et l'intensité, limiter la perte de force ; une baisse de performance répétée sur plusieurs exercices est un signal de déficit trop fort ou de fatigue.");
     else if (ph === "masse") P.push("Je suis en PRISE DE MASSE : l'objectif est de construire du muscle en limitant la prise de gras. Repères : prise de 0,25 à 0,5 % du poids par semaine, protéines 1,6 à 2,2 g/kg, surcharge progressive régulière (charges ou répétitions en hausse) sur les exercices principaux.");
     else P.push("Je suis en MAINTIEN : l'objectif est de stabiliser le poids (variation de moins de 0,25 % par semaine) tout en continuant à progresser à l'entraînement. Repères : protéines 1,6 à 2,2 g/kg, surcharge progressive.");
@@ -4142,7 +4231,8 @@ var BODY = (function () {
     P.push("3. Poids : tendance face au repère de ma phase (lisse les variations d'eau d'un jour à l'autre). Dis si je dois ajuster mes calories et de combien, en kcal par jour.");
     P.push("4. Entraînement, exercice par exercice : progression ou stagnation (charge, répétitions, 1RM estimé), régressions, exercices à remplacer ou à garder. Juge la surcharge progressive et la plage de répétitions (6 à 15 pour l'hypertrophie).");
     P.push("5. Volume par muscle : compare les séries par semaine au repère de 10 à 20 séries directes, repère les muscles sous ou sur-entraînés, l'équilibre poussée/tirage et haut/bas du corps, la fréquence (idéalement 2 fois par semaine par muscle).");
-    P.push("6. Récupération et fatigue : croise les performances avec le déficit, le sommeil n'étant pas fourni.");
+    if (rec) P.push("6. Récupération et fatigue : croise les performances avec le déficit, le sommeil (durée par nuit, objectif " + hm(C.sleep) + ") et la fréquence cardiaque au repos (moyenne du jour, en bpm). Une FC au repos qui reste 3 à 5 bpm au-dessus de ma moyenne plusieurs jours de suite, ou des nuits courtes répétées, signalent un manque de récupération (fatigue, stress, déficit trop fort ou début de maladie). Dis s'il faut alléger le volume, l'intensité ou le déficit, et quand.");
+    else P.push("6. Récupération et fatigue : croise les performances avec le déficit, le sommeil et la fréquence cardiaque au repos n'étant pas fournis.");
     P.push("7. Plan pour la semaine prochaine : 3 à 6 actions concrètes et chiffrées (charges et répétitions visées sur les exercices clés, calories et protéines, ajustements de volume).");
     P.push("Règles : « (kg par côté) » signifie que la charge est par haltère ou par côté (le total soulevé est le double) ; sinon la charge est la charge totale. Ne compare pas des exercices différents entre eux. N'invente pas de données : si une information manque (fibres vides, jours sans pesée…), dis-le et précise ce qu'il faudrait mesurer.");
     P.push("");
@@ -4156,7 +4246,8 @@ var BODY = (function () {
     var days = m.days.filter(inW), ses = m.sessions.filter(inW), food = days.filter(function (d) { return d.kcal !== null; });
     var prevW = isAll ? null : avg(m.days.filter(function (x) { return x.day >= w - 7 && x.day < w; }), "weight"), wA = avg(days, "weight"), lw = lastWeightBefore(m, b - 1);
     var bals = days.filter(function (d) { return d.balance !== null; }), R = rateInfo(Math.min(b - 1, bounds(m).max), isAll ? Math.max(nd, 7) : 28);
-    if (withPrompt) { L.push(aiPrompt(isAll)); L.push(""); }
+    var slp = days.filter(function (d) { return d.sleep !== null; }), hrs = days.filter(function (d) { return d.hr !== null; });
+    if (withPrompt) { L.push(aiPrompt(isAll, slp.length > 0 || hrs.length > 0)); L.push(""); }
     if (isAll) L.push("Bilan de toute la période, du " + dFull(a) + " au " + dFull(b - 1) + " (" + nd + " jours, " + fmt(nd / 7, 1) + " semaines)");
     else L.push("Bilan de la semaine S" + isoWeek(w) + ", du lundi " + dShort(w) + " au dimanche " + dFull(w + 6));
     L.push("Phase : " + PHASES[C.phase].toLowerCase() + ". Objectifs par jour : " + fmt(C.kcal) + " kcal, " + fmt(C.prot) + " g de protéines, " + fmt(C.fiber) + " g de fibres." + (C.goal ? " Poids visé : " + fmt(C.goal, 1) + " kg." : ""));
@@ -4170,6 +4261,8 @@ var BODY = (function () {
         if (avg(dd, "kcal") !== null) q.push(fmt(avg(dd, "kcal")) + " kcal/j, P " + fmt(avg(dd, "prot")) + " g/j");
         if (avg(dd, "burn") !== null) q.push("dépense " + fmt(avg(dd, "burn")) + " kcal/j");
         if (avg(dd, "weight") !== null) q.push("poids moyen " + fmt(avg(dd, "weight"), 2) + " kg");
+        if (avg(dd, "sleep") !== null) q.push("sommeil " + hm(avg(dd, "sleep")) + " par nuit");
+        if (avg(dd, "hr") !== null) q.push("FC au repos " + fmt(avg(dd, "hr")) + " bpm");
         q.push(ss.length + " " + plural(ss.length, "séance") + ", " + sum(ss, "doneSets") + " séries, " + tonnes(sum(ss, "volume")));
         L.push("- S" + isoWeek(wk) + " (du " + dShort(wk) + " au " + dShort(wk + 6) + ") : " + q.join(" ; "));
       }
@@ -4189,8 +4282,18 @@ var BODY = (function () {
       if (d.weight !== null) p.push("poids " + fmt(d.weight, 2) + " kg");
       if (d.burn !== null) p.push("dépense " + fmt(d.burn) + " kcal");
       if (d.steps !== null) p.push(fmt(d.steps) + " pas");
+      if (d.sleep !== null) p.push("sommeil " + hm(d.sleep));
+      if (d.hr !== null) p.push("FC au repos " + fmt(d.hr) + " bpm");
       L.push("  " + dDow(d.day) + " : " + p.join(" ; "));
     });
+    if (slp.length || hrs.length) {
+      L.push(""); L.push("Récupération");
+      if (slp.length) L.push("- Sommeil : " + hm(avg(slp, "sleep")) + " par nuit en moyenne sur " + slp.length + " " + plural(slp.length, "nuit") + " (objectif " + hm(C.sleep) + "), " + slp.filter(function (d) { return d.sleep >= C.sleep; }).length + " à l'objectif, " + slp.filter(function (d) { return d.sleep < 6; }).length + " sous 6 h");
+      if (hrs.length) {
+        var pH = avg(m.days.filter(function (x) { return x.hr !== null && x.day >= a - nd && x.day < a; }), "hr");
+        L.push("- FC au repos : " + fmt(avg(hrs, "hr")) + " bpm en moyenne (de " + fmt(Math.min.apply(null, hrs.map(function (d) { return d.hr; }))) + " à " + fmt(Math.max.apply(null, hrs.map(function (d) { return d.hr; }))) + ")" + (pH !== null ? ", " + sfmt(avg(hrs, "hr") - pH, 1) + " bpm par rapport " + (isAll ? "aux " + nd + " jours d'avant" : "à la semaine d'avant") : ""));
+      }
+    }
     L.push(""); L.push("Poids");
     if (wA !== null) L.push("- Moyenne " + (isAll ? "de la période" : "de la semaine") + " : " + fmt(wA, 2) + " kg" + (prevW !== null ? " (" + sfmt(wA - prevW, 2) + " kg par rapport à la semaine d'avant)" : "") + (m.start ? ", départ à " + fmt(m.start.weight, 2) + " kg" : ""));
     else L.push(isAll ? "- Aucune pesée sur la période" : "- Aucune pesée cette semaine");
@@ -4226,7 +4329,7 @@ var BODY = (function () {
     if (repWeek !== "all" && ws.indexOf(repWeek) === -1) repWeek = ws.length > 1 && b.max - ws[0] < 3 ? ws[1] : ws[0];
     var opts = '<option value="all"' + (repWeek === "all" ? " selected" : "") + '>Toute la période (' + dShort(b.min) + " au " + dShort(b.max) + ')</option>' +
       ws.map(function (x) { return '<option value="' + x + '"' + (x === repWeek ? " selected" : "") + '>S' + isoWeek(x) + ", du " + dShort(x) + " au " + dShort(x + 6) + '</option>'; }).join("");
-    el.insertAdjacentHTML("afterbegin", '<div id="p-semaines"></div>' + card("report", "Bilan en texte pour une IA", "À coller dans une conversation avec une IA (Claude, ChatGPT…) : consignes d'analyse adaptées à ta phase, nutrition jour par jour, poids, séances série par série, volume par muscle.", "",
+    el.insertAdjacentHTML("afterbegin", '<div id="p-semaines"></div>' + card("report", "Bilan en texte pour une IA", "À coller dans une conversation avec une IA (Claude, ChatGPT…) : consignes d'analyse adaptées à ta phase, nutrition, sommeil et FC au repos jour par jour, poids, séances série par série, volume par muscle.", "",
       '<div class="hist-top"><label class="sr" for="repSel">Semaine</label><select id="repSel" class="select">' + opts + '</select><button type="button" class="btn btn-sm" id="repCopy">Copier le texte</button></div>' +
       '<label class="rep-opt"><input type="checkbox" id="repPrompt"' + (repPrompt ? " checked" : "") + '> Inclure les consignes d\'analyse pour l\'IA</label><textarea class="ta rep" id="repText" readonly aria-label="Bilan de la semaine"></textarea>'));
     renderWeeks(sl);
@@ -4256,7 +4359,7 @@ var BODY = (function () {
     var goals = '<div class="form">' +
       '<label for="sPhase">Phase en cours<select class="select" id="sPhase">' + Object.keys(PHASES).map(function (k) { return '<option value="' + k + '"' + (k === C.phase ? " selected" : "") + '>' + PHASES[k] + '</option>'; }).join("") + '</select><small>Sert à juger le rythme du poids</small></label>' +
       field("sKcal", "Calories par jour", C.kcal, "kcal") + field("sProt", "Protéines par jour", C.prot, "g") + field("sFib", "Fibres par jour", C.fiber, "g, repère courant : 30") +
-      field("sSteps", "Pas par jour", C.steps || "", "facultatif") + field("sSes", "Séances par semaine", C.sessions, "") +
+      field("sSteps", "Pas par jour", C.steps || "", "facultatif") + field("sSleep", "Sommeil par nuit", dec(C.sleep), "heures, repère courant : 7 à 9") + field("sSes", "Séances par semaine", C.sessions, "") +
       field("sRate", "Rythme visé", dec(C.rate), "% du poids par semaine") + field("sRep", "Reps avant de monter la charge", C.repMax, "pour l'objectif de la prochaine séance") +
       field("sStartW", "Poids de départ", dec(st.weight), "kg") + field("sStartD", "Date du poids de départ", st.day ? iso(st.day) : "", "", 'type="date"') +
       field("sGoal", "Poids visé", dec(C.goal), "kg, facultatif") + '</div><div class="acts"><button type="button" class="btn" id="sSave">Enregistrer les objectifs</button></div>';
@@ -4288,7 +4391,7 @@ var BODY = (function () {
       if (!k || !p) { toast("Indique un objectif de calories et de protéines."); return; }
       saveMeta({
         targets: { kcal: Math.round(k), prot: Math.round(p) }, targetsSet: true, phase: $("#sPhase").value,
-        refs: { fiber: numIn("sFib") || 30, steps: numIn("sSteps") || 0, sessions: numIn("sSes") || 4, rate: numIn("sRate") || 0.7, repMax: Math.round(numIn("sRep") || 12) },
+        refs: { fiber: numIn("sFib") || 30, steps: numIn("sSteps") || 0, sessions: numIn("sSes") || 4, rate: numIn("sRate") || 0.7, repMax: Math.round(numIn("sRep") || 12), sleep: numIn("sSleep") || 7.5 },
         goal: gw ? { weight: gw } : null, start: sw ? { weight: sw, day: sd } : null, startSet: true
       }, "Objectifs enregistrés.");
     };
@@ -4445,6 +4548,10 @@ var BODY = (function () {
     importFiles: importFiles,
     isReady: function () { return backend.kind !== "pending"; },
     hasData: function () { return Object.keys(store.repas).length > 0 || Object.keys(store.seances).length > 0; },
+    // jours enregistrés sans les champs sommeil et FC : relire l'export Santé pour les récupérer
+    needsReload: function () {
+      return Object.keys(store.repas).some(function (id) { return (store.repas[id].days || []).some(function (x) { return !("sleep" in x); }); });
+    },
     toast: toast
   };
 })();

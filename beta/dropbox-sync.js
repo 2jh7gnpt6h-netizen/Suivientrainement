@@ -254,7 +254,9 @@
       var db = latest(entries, /\.database$/i), rtf = latest(entries, /\.rtf$/i);
       if (!db && !rtf) throw err("Aucun fichier .database ni .rtf dans le dossier « " + (FOLDER || "/") + " » de ton Dropbox.", "empty");
       var prev = sget(K.revs) || {}, app = window.SuiviApp, fresh = !app.hasData();
-      var todo = [db, rtf].filter(function (e) { return e && (force || fresh || prev[e.id] !== e.rev); });
+      // données enregistrées par une version précédente de la page : l'export Santé est relu (nouvelles colonnes)
+      var stale = !fresh && typeof app.needsReload === "function" && app.needsReload();
+      var todo = [db, rtf].filter(function (e) { return e && (force || fresh || prev[e.id] !== e.rev || (stale && e === rtf)); });
       // Rien de nouveau : les données enregistrées sur l'appareil sont déjà à jour
       if (!todo.length) return { db: db, rtf: rtf, same: true };
       show("load", "Téléchargement de " + todo.map(function (e) { return esc(e.name); }).join(" et ") + "…");
