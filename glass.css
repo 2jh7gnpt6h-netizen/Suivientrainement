@@ -22,7 +22,7 @@
   --surface:rgba(255,255,255,.58); --surface-2:rgba(15,23,32,.05);
   --line:rgba(15,23,32,.09); --line-2:rgba(15,23,32,.17);
   --hl:#2A78D6; --hl-ink:#FFFFFF; --cal-mid:rgba(15,23,32,.075);
-  --d1:#2A78D6; --d2:#EB6834; --d3:#1BAF7A; --d4:#11904C; --d5:#7F8A96;
+  --d1:#2A78D6; --d2:#EB6834; --d3:#1BAF7A; --d4:#11904C; --d5:#7F8A96; --d6:#7356E6; --d7:#D8436A;
   --good:#16814A; --warn:#A35F00; --bad:#C2372C;
   --tip-bg:rgba(255,255,255,.82); --tip-ink:#0F1720; --tip-muted:#5A6672;
   --body-base:#AEB7C2; --body-idle:#D3DAE2; --heat-1:#F6D2BC; --heat-2:#EE9A6E; --heat-3:#E0561F; --heat-4:#8F2C08;
@@ -60,7 +60,7 @@
     --surface:rgba(30,38,48,.62); --surface-2:rgba(255,255,255,.06);
     --line:rgba(255,255,255,.09); --line-2:rgba(255,255,255,.17);
     --hl:#3987E5; --hl-ink:#FFFFFF; --cal-mid:rgba(255,255,255,.08);
-    --d1:#3987E5; --d2:#D95926; --d3:#199E70; --d4:#2E9E3A; --d5:#8F9A95;
+    --d1:#3987E5; --d2:#D95926; --d3:#199E70; --d4:#2E9E3A; --d5:#8F9A95; --d6:#9C88F4; --d7:#EE6B8D;
     --good:#4CB97A; --warn:#E0A33A; --bad:#EF6A5F;
     --tip-bg:rgba(24,31,40,.84); --tip-ink:#EEF2F6; --tip-muted:#9AA5B1;
     --body-base:#2A313A; --body-idle:#4A5360; --heat-1:#F2C3A6; --heat-2:#E88B5A; --heat-3:#D95926; --heat-4:#9A3410;
@@ -85,7 +85,7 @@
   --surface:rgba(30,38,48,.62); --surface-2:rgba(255,255,255,.06);
   --line:rgba(255,255,255,.09); --line-2:rgba(255,255,255,.17);
   --hl:#3987E5; --hl-ink:#FFFFFF; --cal-mid:rgba(255,255,255,.08);
-  --d1:#3987E5; --d2:#D95926; --d3:#199E70; --d4:#2E9E3A; --d5:#8F9A95;
+  --d1:#3987E5; --d2:#D95926; --d3:#199E70; --d4:#2E9E3A; --d5:#8F9A95; --d6:#9C88F4; --d7:#EE6B8D;
   --good:#4CB97A; --warn:#E0A33A; --bad:#EF6A5F;
   --tip-bg:rgba(24,31,40,.84); --tip-ink:#EEF2F6; --tip-muted:#9AA5B1;
   --body-base:#2A313A; --body-idle:#4A5360; --heat-1:#F2C3A6; --heat-2:#E88B5A; --heat-3:#D95926; --heat-4:#9A3410;
@@ -590,6 +590,7 @@ main{padding-block:12px 48px}
 .mc-svg .marea{opacity:.16}
 .mc-empty{opacity:0}
 .at-wide{grid-column:1 / -1}
+.t-sleep .at-v small{margin:0 2px 0 3px}
 .t-mac .mac-row{display:flex;align-items:center;gap:14px;margin-top:6px;flex:1}
 .donut{width:58px;height:58px;flex:none;transform:rotate(0deg)}
 .donut circle{fill:none;stroke-width:4.4}
@@ -631,12 +632,18 @@ main{touch-action:pan-y pinch-zoom}
 .fx-glint{position:absolute;top:0;bottom:0;left:0;width:38%;background:linear-gradient(100deg,transparent,var(--glint) 50%,transparent)}
 .fx-glow{position:absolute;width:240px;height:240px;margin:-120px 0 0 -120px;border-radius:50%;background:radial-gradient(circle,var(--glow) 0%,transparent 65%)}
 
-/* ---------- Barre d'onglets qui se rétracte en descendant (téléphone) ---------- */
+/* ---------- Barre d'onglets qui se replie en descendant (téléphone) ----------
+   Repliée : les noms disparaissent vraiment (hauteur 0), la barre perd leur hauteur
+   et les icônes, un peu plus grandes, se centrent dans l'espace restant.
+   La goutte de l'onglet choisi suit la hauteur de la barre. */
+.tabs>.ind{height:calc(100% - 10px)!important}
 @media (max-width: 860px){
-  .tabs{transition:transform .45s cubic-bezier(.3,1.3,.5,1)}
-  .tab .tl{transition:opacity .2s ease}
-  body.tabs-min .tabs{transform:translateY(6px) scale(.92)}
-  body.tabs-min .tab .tl{opacity:0}
+  .tab{transition:padding .42s var(--ease-out)}
+  .tab .ti{transition:transform .5s var(--spring)}
+  .tab .tl{max-height:16px;transition:opacity .16s ease,max-height .42s var(--ease-out),margin .42s var(--ease-out)}
+  body.tabs-min .tab{padding:10px 0}
+  body.tabs-min .tab .ti{transform:scale(1.16)}
+  body.tabs-min .tab .tl{max-height:0;margin-top:-2px;opacity:0}
 }
 
 /* ---------- Toucher : onde (motion.js) ---------- */
@@ -645,7 +652,7 @@ main{touch-action:pan-y pinch-zoom}
 .btn .rp,.seg button[aria-checked="true"] .rp{background:radial-gradient(circle,rgba(255,255,255,.5),rgba(255,255,255,.12) 55%,rgba(255,255,255,0) 72%)}
 
 @media (prefers-reduced-motion: reduce){
-  .tabs,.tab,.tab .tl,.btn,.chipb,.pnav,.seg button,.mbtn,.cell,.ses-h,.chev,.stats>.stat{transition:none}
+  .tabs,.tab,.tab .ti,.tab .tl,.btn,.chipb,.pnav,.seg button,.mbtn,.cell,.ses-h,.chev,.stats>.stat{transition:none}
 }
 
 /* =====================================================================

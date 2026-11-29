@@ -63,6 +63,16 @@ affiche un code que tu colles dans l'app.
 Toute modification poussée sur `main` est republiée automatiquement par GitHub Pages
 (Settings → Pages → Source : GitHub Actions) en une à deux minutes.
 
+## Sommeil et FC au repos
+
+Si l'export Santé contient les colonnes `sommeil` (heures de sommeil de la nuit,
+par exemple `7.72` ; `7:43` et `7h43` sont aussi lus) et `FC` (fréquence cardiaque
+au repos, moyenne du jour en bpm), la page les reprend : tuiles et constats du
+Bilan, calendrier Jour par jour, régularité, bilan par semaine, bilan pour l'IA et
+export Excel. Une valeur à 0 compte comme non renseignée. Le jour de l'export, la
+FC (encore partielle) n'est pas prise ; le sommeil de la nuit l'est. L'objectif de
+sommeil se règle dans Réglages (7 h 30 par défaut).
+
 ## Séances : prochaine séance en direct
 
 - **Prochaine séance** (en tête de l'onglet Séances, résumée dans le Bilan) : pour
