@@ -14,12 +14,21 @@
      App de type « App folder » : chemin relatif à Applications/<nom de l'app>.
    - FROM_DATE       : les données ne sont prises qu'à partir de ce jour.
    - REDIRECT_URI    : laisse vide pour utiliser l'adresse de la page.
+   - periodes_off    : périodes hors statistiques (vacances, maladie…), une par ligne :
+       debut, fin : premier et dernier jour inclus, "AAAA-MM-JJ" (jours du calendrier,
+                    sans heure ni fuseau) ;
+       libelle    : texte affiché sur les graphiques ;
+       portee     : ce qui sort des calculs, parmi "nutrition", "poids" et "activité".
+     Les données brutes restent affichées. Les séances de musculation comptent toujours.
    ===================================================================== */
 window.APP_CONFIG = {
   DROPBOX_APP_KEY: "nzxx87utkwf747u",
   DROPBOX_FOLDER: "/Data Entrainement",
   FROM_DATE: "2026-10-20",
-  REDIRECT_URI: ""
+  REDIRECT_URI: "",
+  periodes_off: [
+    { debut: "2026-12-05", fin: "2026-12-12", libelle: "Vacances Doha (maintenance)", portee: ["nutrition", "poids", "activité"] }
+  ]
 };
 </script>
 <script>
@@ -1343,9 +1352,55 @@ if (typeof module !== "undefined") module.exports = ST;
 
 </script>
 <script>
+/* ---------- Périodes hors statistiques (APP_CONFIG.periodes_off) ----------
+   Les jours de la page sont des numéros de jour du calendrier, comme les dates de l'export Santé :
+   « 2026-12-05 » donne le même numéro quel que soit le fuseau, aucune heure n'entre en jeu.
+   Portées : nutrition (repas), poids (pesées), activite (pas et dépense de la montre). */
+var OFF = (function () {
+  var EPOCH = Date.UTC(1899, 11, 30);
+  var SLOPE_AFTER = 5, RETURN_DAYS = 7, REF_DAYS = 7, MIN_AFTER = 14, MIN_RESTART = 3;
+  var NAMES = { nutrition: "repas", poids: "poids", activite: "activité" };
+  function serial(s) {
+    var m = String(s === null || s === undefined ? "" : s).trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    return m ? Math.round((Date.UTC(+m[1], +m[2] - 1, +m[3]) - EPOCH) / 86400000) : null;
+  }
+  function parse(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).forEach(function (p) {
+      if (!p || typeof p !== "object") return;
+      var a = serial(p.debut), b = serial(p.fin), sc = {};
+      [].concat(p.portee || []).forEach(function (x) { var k = SR.norm(x).replace(/[^a-z]/g, ""); if (NAMES[k]) sc[k] = true; });
+      if (a === null || b === null || b < a || !Object.keys(sc).length) return;
+      out.push({ from: a, to: b, label: String(p.libelle || "").trim() || "Période hors statistiques", scope: sc });
+    });
+    return out.sort(function (x, y) { return x.from - y.from; });
+  }
+  var LIST = parse((window.APP_CONFIG || {}).periodes_off);
+  function has(p, scope) { return !scope || !!p.scope[scope]; }
+  // période qui contient ce jour, pour une portée donnée ou pour n'importe laquelle
+  function at(day, scope) { for (var i = 0; i < LIST.length; i++) { var p = LIST[i]; if (day >= p.from && day <= p.to && has(p, scope)) return p; } return null; }
+  // périodes qui touchent l'intervalle [a, b]
+  function within(a, b, scope) { return LIST.filter(function (p) { return p.to >= a && p.from <= b && has(p, scope); }); }
+  // nombre de jours de [a, b] hors statistiques
+  function count(a, b, scope) { var n = 0; if (a > b) return 0; within(a, b, scope).forEach(function (p) { n += Math.min(b, p.to) - Math.max(a, p.from) + 1; }); return n; }
+  // dernière période terminée avant ce jour
+  function before(day, scope) { var r = null; LIST.forEach(function (p) { if (p.to < day && has(p, scope)) r = p; }); return r; }
+  // pente du poids : ni les pesées de la période, ni celles des 5 jours qui suivent (eau, glycogène)
+  function slopeSkip(day) { return LIST.some(function (p) { return p.scope.poids && day >= p.from && day <= p.to + SLOPE_AFTER; }); }
+  // dépense réelle (repas et pesées) : périodes, avec leurs 5 jours de retour, qui coupent [a, b] en blocs
+  function cuts(a, b) { return LIST.filter(function (p) { return (p.scope.nutrition || p.scope.poids) && p.to + SLOPE_AFTER >= a && p.from <= b; }); }
+  // « retour de vacances » : les 7 jours qui suivent une période qui touche le poids
+  function returnOf(day) { var r = null; LIST.forEach(function (p) { if (p.scope.poids && day > p.to && day <= p.to + RETURN_DAYS) r = p; }); return r; }
+  function scopeText(p) { return Object.keys(NAMES).filter(function (k) { return p.scope[k]; }).map(function (k) { return NAMES[k]; }).join(", "); }
+  function short(p) { return p.label.replace(/\s*\([^)]*\)\s*$/, "") || p.label; }
+  return { list: function () { return LIST; }, serial: serial, at: at, within: within, count: count, before: before, slopeSkip: slopeSkip, cuts: cuts, returnOf: returnOf, scopeText: scopeText, short: short,
+    SLOPE_AFTER: SLOPE_AFTER, RETURN_DAYS: RETURN_DAYS, REF_DAYS: REF_DAYS, MIN_AFTER: MIN_AFTER, MIN_RESTART: MIN_RESTART };
+})();
+if (typeof module !== "undefined") module.exports = OFF;
+
 /* ---------- Export Excel (.xlsx) de toutes les données ---------- */
 var XP = (function () {
-  var INK = "FF11161F", PAPER = "FFF3F5F8", LINE = "FFD5D9E0", DSFILL = "FFFFF2CC", MUTED = "FF667084";
+  var INK = "FF11161F", PAPER = "FFF3F5F8", LINE = "FFD5D9E0", DSFILL = "FFFFF2CC", MUTED = "FF667084", OFFFILL = "FFE9ECF1";
   var MUSCLES = ["Pectoraux", "Dorsaux", "Trapèzes", "Épaules", "Biceps", "Triceps", "Abdominaux", "Obliques", "Lombaires", "Quadriceps", "Ischio-jambiers", "Fessiers", "Mollets"];
   var KCAL_PER_KG = 7700;
   function jsDate(serial) { return new Date((serial - 25569) * 86400000); }
@@ -1375,6 +1430,8 @@ var XP = (function () {
     return w === null && start ? start.weight : w;
   }
   function monday(serial) { var wd = jsDate(serial).getUTCDay(); return serial - ((wd + 6) % 7); }
+  // jour hors statistiques : valeur brute gardée à part (d.raw), les valeurs du jour sont vides pour les calculs
+  function rv(d, k) { return d && d.raw && d.raw[k] !== undefined ? d.raw[k] : d ? d[k] : null; }
 
   /* --- mise en forme --- */
   function header(ws, row) {
@@ -1406,7 +1463,7 @@ var XP = (function () {
   var DICT = [
     ["Résumé", "Toutes les lignes", "Chiffres clés sur toute la période exportée : objectifs, poids, moyennes de nutrition, totaux d'entraînement, séries par muscle."],
     ["Bilan semaine", "Semaine (lundi), N°", "Semaine du lundi au dimanche ; N° = numéro de semaine ISO (S45…)."],
-    ["Bilan semaine", "Jours repas saisis", "Nombre de jours de la semaine avec des données de repas ou une pesée."],
+    ["Bilan semaine", "Jours repas saisis", "Nombre de jours valides de la semaine : des données de repas ou une pesée, hors période hors statistiques."],
     ["Bilan semaine", "Kcal moy., Protéines moy., Glucides moy., Lipides moy., Fibres moy.", "Moyennes par jour, calculées sur les jours renseignés de la semaine seulement."],
     ["Bilan semaine", "Écart kcal / prot. vs cible", "Moyenne de la semaine moins l'objectif journalier (négatif = sous l'objectif)."],
     ["Bilan semaine", "Dépense Garmin moy. (kcal)", "Dépense totale moyenne par jour (repos + activité)."],
@@ -1414,6 +1471,7 @@ var XP = (function () {
     ["Bilan semaine", "Sommeil moy. (h), FC repos moy. (bpm)", "Moyennes sur les nuits et les jours renseignés de la semaine."],
     ["Bilan semaine", "Poids moy. (kg), Δ poids vs sem. préc. (kg)", "Moyenne des pesées de la semaine, et écart avec la moyenne de la semaine précédente."],
     ["Bilan semaine", "Séances, Séries, Reps, Volume (kg)", "Totaux d'entraînement de la semaine (séries de travail uniquement)."],
+    ["Bilan semaine", "Jours hors statistiques, Statut", "Nombre de jours de la semaine dans une période hors statistiques (vacances…), et « semaine partielle » quand la semaine compte moins de 4 jours valides : ses moyennes sont données pour information, sans écart à la cible ni Δ poids, et elle n'entre dans aucune comparaison. Les séances comptent toujours."],
     ["Bilan semaine", "Séries par muscle principal, par semaine", "Tableau sous le bilan : nombre de séries où le muscle est le muscle principal de l'exercice."],
     ["Repas", "Date, Jour", "Un jour par ligne."],
     ["Repas", "Calories (kcal)", "Calories mangées dans la journée (somme des repas saisis)."],
@@ -1427,6 +1485,7 @@ var XP = (function () {
     ["Repas", "Bilan kcal (apport − dépense)", "Formule : Calories − Dépense. Négatif = déficit calorique."],
     ["Repas", "% prot., % gluc., % lip.", "Part de chaque macronutriment dans les calories, avec 4 kcal/g pour protéines et glucides, 9 kcal/g pour lipides."],
     ["Repas", "Prot. / kg (g/kg)", "Protéines du jour divisées par la dernière pesée connue."],
+    ["Repas", "Hors statistiques", "Nom de la période hors statistiques qui contient ce jour (ligne grisée) : valeurs brutes gardées pour mémoire, à exclure de tout calcul. Vide = jour normal."],
     ["Séances", "Date, Séance", "Une séance par ligne ; Séance = nom de la séance dans GymBook (groupes musculaires travaillés)."],
     ["Séances", "Début, Durée (min)", "Heure de la première série, et minutes entre la première et la dernière série."],
     ["Séances", "Exos faits, Séries, Dont drop sets, Reps, Volume (kg)", "Comptés sur les séries de travail de la séance."],
@@ -1484,6 +1543,7 @@ var XP = (function () {
     if (meta.sante) put("Repas, poids, pas, dépense", "Export Apple Santé (" + meta.sante.file + ")", "Importé le " + meta.sante.at + ". Les données de la montre Garmin et de l'appli de nutrition passent par Apple Santé.");
     if (meta.repas) put("Fichier de suivi", meta.repas.file, "Importé le " + meta.repas.at + ". Saisie manuelle des repas utilisée au début du suivi (source des fibres).");
     if (meta.gymbook) put("Séances", "Sauvegarde GymBook (" + meta.gymbook.file + ")", "Importée le " + meta.gymbook.at + ". Application de suivi des séances de musculation.");
+    OFF.within(dMin, dMax).forEach(function (p) { put("Hors statistiques", p.label, "Du " + dTxt(p.from) + " au " + dTxt(p.to) + " inclus (" + OFF.scopeText(p) + ") : valeurs brutes gardées dans l'onglet Repas, exclues de tous les calculs. Séances comptées normalement."); });
 
     head("Onglets et colonnes");
     var hr = ws.getRow(r); ["Onglet", "Colonne(s)", "Signification"].forEach(function (t, i) { hr.getCell(i + 1).value = t; hr.getCell(i + 1).font = font({ bold: true }); hr.getCell(i + 1).border = { bottom: { style: "thin", color: { argb: INK } } }; }); r++;
@@ -1491,6 +1551,8 @@ var XP = (function () {
 
     head("Règles de calcul et limites");
     RULES.forEach(function (t) { text("• " + t); });
+    var offs = OFF.within(dMin, dMax);
+    if (offs.length) text("• Périodes hors statistiques (" + offs.map(function (p) { return p.label + ", du " + dTxt(p.from) + " au " + dTxt(p.to) + " : " + OFF.scopeText(p); }).join(" ; ") + ") : les valeurs de ces jours restent dans l'onglet Repas (lignes grisées, colonne « Hors statistiques ») mais sont exclues de toutes les moyennes, de tous les totaux, des écarts à l'objectif et du bilan cumulé. Les pesées des " + OFF.SLOPE_AFTER + " jours qui suivent sont exclues de la pente du poids. Une semaine avec moins de 4 jours valides est une semaine partielle, hors comparaisons. Les séances comptent normalement.");
     ws.views = [{ state: "normal", showGridLines: false }];
     return ws;
   }
@@ -1530,7 +1592,9 @@ var XP = (function () {
     r++; section(wr, r++, "Nutrition, moyenne par jour saisi");
     var bals = days.filter(function (d) { return d.balance !== null; });
     var pAvg = avg(days, "prot"), lw = lastWeight(days, dMax, model.start), cum = sum(bals, "balance");
-    line("Jours saisis", days.length, "", "0");
+    var nOffR = OFF.count(dMin, dMax, "nutrition");
+    line("Jours saisis", days.filter(function (d) { return !(d.off && d.off.scope.nutrition); }).length, nOffR ? "sans les jours hors statistiques" : "", "0");
+    if (nOffR) line("Jours hors statistiques", nOffR, OFF.within(dMin, dMax, "nutrition").map(function (p) { return p.label; }).join(", "), "0");
     line("Calories", r0(avg(days, "kcal")), "kcal", "#,##0");
     line("Écart à la cible", r0(avg(days, "kcal") - T.kcal), "kcal", "+#,##0;-#,##0;0");
     line("Protéines", r1(pAvg), "g", "0.0");
@@ -1571,7 +1635,8 @@ var XP = (function () {
     for (var w = monday(dMin); w <= dMax; w += 7) {
       var inW = function (x) { return x.day >= w && x.day < w + 7; };
       var dd = days.filter(inW), ss = ses.filter(inW), st = sets.filter(inW), bb = dd.filter(function (x) { return x.balance !== null; });
-      weeks.push({ monday: w, dd: dd, ss: ss, st: st, kcal: avg(dd, "kcal"), prot: avg(dd, "prot"), weight: avg(dd, "weight"), bal: avg(bb, "balance") });
+      var nV = dd.filter(function (x) { return x.kcal !== null || x.weight !== null; }).length;
+      weeks.push({ monday: w, dd: dd, ss: ss, st: st, kcal: avg(dd, "kcal"), prot: avg(dd, "prot"), weight: avg(dd, "weight"), bal: avg(bb, "balance"), nV: nV, off: OFF.count(w, w + 6), part: nV < 4 });
     }
     table(wsW, [
       { h: "Semaine (lundi)", k: "m", w: 13, fmt: "dd/mm/yyyy" }, { h: "N°", k: "n", w: 6 }, { h: "Jours repas saisis", k: "j", w: 9 },
@@ -1580,17 +1645,20 @@ var XP = (function () {
       { h: "Glucides moy. (g)", k: "c", w: 10, fmt: "0.0" }, { h: "Lipides moy. (g)", k: "f", w: 10, fmt: "0.0" }, { h: "Fibres moy. (g)", k: "fi", w: 9, fmt: "0.0" },
       { h: "Dépense Garmin moy. (kcal)", k: "b", w: 12, fmt: "#,##0" }, { h: "Bilan kcal moy.", k: "bl", w: 10, fmt: "+#,##0;-#,##0;0" },
       { h: "Pas moy.", k: "s", w: 9, fmt: "#,##0" }, { h: "Sommeil moy. (h)", k: "so", w: 9, fmt: "0.00" }, { h: "FC repos moy. (bpm)", k: "fc", w: 9, fmt: "0" }, { h: "Poids moy. (kg)", k: "w", w: 9, fmt: "0.00" }, { h: "Δ poids vs sem. préc. (kg)", k: "dw", w: 11, fmt: "+0.00;-0.00;0.00" },
-      { h: "Séances", k: "se", w: 8 }, { h: "Séries", k: "sr", w: 8 }, { h: "Reps", k: "rp", w: 8, fmt: "#,##0" }, { h: "Volume (kg)", k: "v", w: 11, fmt: "#,##0" }
+      { h: "Séances", k: "se", w: 8 }, { h: "Séries", k: "sr", w: 8 }, { h: "Reps", k: "rp", w: 8, fmt: "#,##0" }, { h: "Volume (kg)", k: "v", w: 11, fmt: "#,##0" },
+      { h: "Jours hors statistiques", k: "ho", w: 11 }, { h: "Statut", k: "stt", w: 18 }
     ], weeks.map(function (x, i) {
       var prev = i ? weeks[i - 1] : null;
       return {
-        m: jsDate(x.monday), n: "S" + isoWeek(x.monday), j: x.dd.filter(function (d) { return d.kcal !== null || d.weight !== null; }).length, k: r0(x.kcal), ek: x.kcal === null ? null : r0(x.kcal - T.kcal),
-        p: r1(x.prot), ep: x.prot === null ? null : r1(x.prot - T.prot), c: r1(avg(x.dd, "carb")), f: r1(avg(x.dd, "fat")), fi: r1(avg(x.dd, "fiber")),
+        m: jsDate(x.monday), n: "S" + isoWeek(x.monday), j: x.nV, k: r0(x.kcal), ek: x.kcal === null || x.part ? null : r0(x.kcal - T.kcal),
+        p: r1(x.prot), ep: x.prot === null || x.part ? null : r1(x.prot - T.prot), c: r1(avg(x.dd, "carb")), f: r1(avg(x.dd, "fat")), fi: r1(avg(x.dd, "fiber")),
         b: r0(avg(x.dd, "burn")), bl: r0(x.bal), s: r0(avg(x.dd, "steps")), so: r2(avg(x.dd, "sleep")), fc: r0(avg(x.dd, "hr")), w: r2(x.weight),
-        dw: prev && prev.weight !== null && x.weight !== null ? r2(x.weight - prev.weight) : null,
-        se: x.ss.length, sr: x.st.length, rp: sum(x.st, "reps"), v: r0(sum(x.st, "volume"))
+        dw: prev && !x.part && !prev.part && prev.weight !== null && x.weight !== null ? r2(x.weight - prev.weight) : null,
+        se: x.ss.length, sr: x.st.length, rp: sum(x.st, "reps"), v: r0(sum(x.st, "volume")),
+        ho: x.off || null, stt: x.part ? "semaine partielle" : null
       };
     }), { xSplit: 2 });
+    weeks.forEach(function (x, i) { if (x.part) wsW.getRow(i + 2).eachCell({ includeEmpty: true }, function (c) { c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: OFFFILL } }; }); });
     var base = weeks.length + 4;
     wsW.getCell(base - 1, 1).value = "Séries par muscle principal, par semaine"; wsW.getCell(base - 1, 1).font = { name: "Calibri", bold: true, size: 12 };
     var hr = wsW.getRow(base); hr.getCell(1).value = "Muscle";
@@ -1614,8 +1682,10 @@ var XP = (function () {
       { h: "Glucides (g)", k: "c", w: 10, fmt: "0.0" }, { h: "Lipides (g)", k: "f", w: 10, fmt: "0.0" }, { h: "Fibres (g)", k: "fi", w: 9, fmt: "0.0" },
       { h: "Poids (kg)", k: "w", w: 9, fmt: "0.00" }, { h: "Dépense Garmin (kcal)", k: "b", w: 11, fmt: "#,##0" }, { h: "Dont repos (kcal)", k: "rs", w: 9, fmt: "#,##0" }, { h: "Dont activité (kcal)", k: "ac", w: 9, fmt: "#,##0" }, { h: "Pas", k: "s", w: 9, fmt: "#,##0" }, { h: "Sommeil (h)", k: "so", w: 9, fmt: "0.00" }, { h: "FC repos (bpm)", k: "fc", w: 9, fmt: "0" },
       { h: "Bilan kcal (apport − dépense)", k: "bl", w: 12, fmt: "+#,##0;-#,##0;0" }, { h: "% prot.", k: "pp", w: 8, fmt: "0%" }, { h: "% gluc.", k: "pc", w: 8, fmt: "0%" },
-      { h: "% lip.", k: "pf", w: 8, fmt: "0%" }, { h: "Prot. / kg (g/kg)", k: "pk", w: 9, fmt: "0.00" }
-    ], days.map(function (d, i) {
+      { h: "% lip.", k: "pf", w: 8, fmt: "0%" }, { h: "Prot. / kg (g/kg)", k: "pk", w: 9, fmt: "0.00" }, { h: "Hors statistiques", k: "hs", w: 26 }
+    ], days.map(function (d0, i) {
+      // jour hors statistiques : valeurs brutes, pour mémoire (ligne grisée, colonne « Hors statistiques »)
+      var d = d0.off ? Object.assign({}, d0, d0.raw) : d0;
       var n = i + 2, kp = d.prot * 4, kc = d.carb * 4, kf = d.fat * 9, t = kp + kc + kf, lw2 = lastWeight(days, d.day, model.start);
       var ok = d.prot !== null && d.carb !== null && d.fat !== null && t;
       return {
@@ -1624,9 +1694,11 @@ var XP = (function () {
         pp: ok ? { formula: "D" + n + "*4/(D" + n + "*4+E" + n + "*4+F" + n + "*9)", result: kp / t } : null,
         pc: ok ? { formula: "E" + n + "*4/(D" + n + "*4+E" + n + "*4+F" + n + "*9)", result: kc / t } : null,
         pf: ok ? { formula: "F" + n + "*9/(D" + n + "*4+E" + n + "*4+F" + n + "*9)", result: kf / t } : null,
-        pk: d.prot !== null && lw2 ? r2(d.prot / lw2) : null
+        pk: d.prot !== null && lw2 ? r2(d.prot / lw2) : null,
+        hs: d0.off ? d0.off.label : null
       };
     }), { xSplit: 1 });
+    days.forEach(function (d0, i) { if (d0.off) wsR.getRow(i + 2).eachCell({ includeEmpty: true }, function (c) { c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: OFFFILL } }; }); });
 
     /* Séances */
     var wsS = wb.addWorksheet("Séances");
@@ -1986,6 +2058,21 @@ var BODY = (function () {
   function avg(arr, k) { var v = arr.map(function (x) { return x[k]; }).filter(function (x) { return x !== null && x !== undefined; }); return v.length ? v.reduce(function (a, b) { return a + b; }, 0) / v.length : null; }
   function sum(arr, k) { return arr.reduce(function (a, x) { return a + (x[k] || 0); }, 0); }
   function count(arr, k) { return arr.filter(function (x) { return x[k] !== null && x[k] !== undefined; }).length; }
+  // Périodes hors statistiques : d[k] est la valeur des calculs (vide ces jours-là), rv(d, k) la valeur brute à afficher
+  function rv(d, k) { return d && d.raw && d.raw[k] !== undefined ? d.raw[k] : d ? d[k] : null; }
+  var OFF_KEY = { kcal: "nutrition", prot: "nutrition", carb: "nutrition", fat: "nutrition", fiber: "nutrition", ppk: "nutrition", fpk: "nutrition", weight: "poids", burn: "activite", steps: "activite", rest: "activite", active: "activite" };
+  var OFFC = "var(--off-ink)";
+  // ce jour est-il hors statistiques pour cette donnée ? (le bilan dépend des repas et de la dépense)
+  function isOff(d, k) { if (!d || !d.off) return false; if (k === "balance") return !!(d.off.scope.nutrition || d.off.scope.activite); var s = OFF_KEY[k]; return !!(s && d.off.scope[s]); }
+  // périodes de la tranche affichée qui touchent l'une de ces portées (bandes grisées des graphiques)
+  function offBands(sl, scopes) { return (sl.offs || []).filter(function (p) { return scopes.some(function (s) { return p.scope[s]; }); }); }
+  // référence avant vacances : moyenne des pesées des 7 jours qui précèdent la période
+  function refWeight(P) {
+    var a = P.from - OFF.REF_DAYS, b = P.from - 1, w = state.model.days.filter(function (d) { return d.weight !== null && d.day >= a && d.day <= b; });
+    return w.length ? { v: avg(w, "weight"), n: w.length, from: a, to: b } : null;
+  }
+  // « retour de vacances » : la période et sa référence, pendant les 7 jours qui suivent sa fin
+  function returnInfo(day) { var P = OFF.returnOf(day), r = P ? refWeight(P) : null; return r ? { P: P, ref: r } : null; }
 
   function bounds(model) {
     var ds = [];
@@ -2000,12 +2087,20 @@ var BODY = (function () {
     if (w === null && model.start) w = model.start.weight;
     return w;
   }
+  // Moyenne sur 7 jours du calendrier, aux jours de pesée (aucune pesée inventée). Elle ne traverse pas
+  // une période hors statistiques : après, elle repart du lendemain de la fin, dès 3 pesées dans la fenêtre.
   function weightTrend(model) {
-    var w = model.days.filter(function (d) { return d.weight !== null; });
-    return w.map(function (d) {
-      var win = w.filter(function (x) { return x.day <= d.day && x.day > d.day - 7; });
-      return { day: d.day, v: win.reduce(function (a, x) { return a + x.weight; }, 0) / win.length };
+    var w = model.days.filter(function (d) { return d.weight !== null; }), out = [], last = null;
+    w.forEach(function (d) {
+      var lo = d.day - 7, p = OFF.before(d.day, "poids"), clip = !!(p && p.to > lo);
+      if (clip) lo = p.to;
+      var win = w.filter(function (x) { return x.day <= d.day && x.day > lo; });
+      if (clip && win.length < OFF.MIN_RESTART) return;
+      // cut : premier point après une période, la courbe ne relie pas les deux côtés
+      out.push({ day: d.day, v: win.reduce(function (a, x) { return a + x.weight; }, 0) / win.length, cut: !!(p && last !== null && last < p.from) });
+      last = d.day;
     });
+    return out;
   }
   function macroShares(days) {
     var p = 0, c = 0, f = 0;
@@ -2030,8 +2125,10 @@ var BODY = (function () {
       var days = m.days.filter(inW), ses = m.sessions.filter(inW), sets = m.sets.filter(inW);
       var done = sets.filter(function (s) { return s.done; });
       var bal = days.filter(function (d) { return d.balance !== null; });
+      // jours valides : repas ou pesée (les jours hors statistiques n'en ont plus) ; moins de 4 : semaine partielle
+      var nV = days.filter(function (d) { return d.kcal !== null || d.weight !== null; }).length;
       out.push({
-        monday: w, nDays: days.filter(function (d) { return d.kcal !== null || d.weight !== null; }).length, sleep: avg(days, "sleep"), hr: avg(days, "hr"),
+        monday: w, nDays: nV, offDays: OFF.count(w, w + 6), partial: nV < 4, sleep: avg(days, "sleep"), hr: avg(days, "hr"),
         kcal: avg(days, "kcal"), prot: avg(days, "prot"), carb: avg(days, "carb"), fat: avg(days, "fat"), fiber: avg(days, "fiber"),
         burn: avg(days, "burn"), balance: avg(bal, "balance"), steps: avg(days, "steps"), weight: avg(days, "weight"),
         sessions: ses.length, doneSets: done.length, skipped: sum(sets, "skipped"), volume: sum(done, "volume"),
@@ -2177,6 +2274,15 @@ var BODY = (function () {
     gBars.setAttribute("data-y0", y0.toFixed(1));
 
     if (cfg.band) sv("rect", { class: "zone", x: m.l, y: Y(cfg.band.to), width: pw, height: Math.max(0, Y(cfg.band.from) - Y(cfg.band.to)), rx: 6 }, gAx);
+    // périodes hors statistiques : bande grisée derrière les données (libellé dessiné plus bas, au-dessus des courbes)
+    var offX = [];
+    (cfg.off || []).forEach(function (p) {
+      var a = Math.max(d0, p.from), b = Math.min(d1, p.to); if (a > b) return;
+      var x0 = m.l + (a - d0) * bw, x1 = m.l + (b - d0 + 1) * bw;
+      offX.push([x0, x1, p]);
+      sv("rect", { class: "offb", x: x0.toFixed(1), y: m.t - 6, width: Math.max(1, x1 - x0).toFixed(1), height: ph + 6, rx: Math.min(6, (x1 - x0) / 2).toFixed(1) }, gAx);
+    });
+    if (offX.length) svg.setAttribute("aria-label", (cfg.label || "") + " ; zone grisée : " + offX.map(function (o) { return o[2].label; }).join(", ") + ", hors statistiques");
     // grille + étiquettes Y
     nt.ticks.forEach(function (t) {
       var y = Math.round(Y(t)) + 0.5;
@@ -2207,7 +2313,7 @@ var BODY = (function () {
         var off = nBarSeries > 1 ? (barIdx - (nBarSeries - 1) / 2) * (barW + 2) : 0; barIdx++;
         s.points.forEach(function (p) {
           if (p.v === null) return;
-          var col = p.v < 0 && s.negColor ? s.negColor : (p.color || s.color), yv = Y(p.v), down = yv > y0;
+          var col = p.color || (p.v < 0 && s.negColor ? s.negColor : s.color), yv = Y(p.v), down = yv > y0;
           var pth = sv("path", { d: barPath(X(p.day) + off, y0, yv, barW, rad) }, gBars);
           pth.style.fill = down ? vgrad(col, 0.5, 1) : vgrad(col, 1, 0.5);
           addMark(p.day, pth);
@@ -2224,16 +2330,23 @@ var BODY = (function () {
             var top = yB + gt, bot = yA - gb;
             if (bot - top < 0.5) return;
             var dpath = i === last ? barPath(X(p.day), bot, top, barW, rad) : "M" + (X(p.day) - barW / 2) + "," + bot + "V" + top + "H" + (X(p.day) + barW / 2) + "V" + bot + "Z";
-            var e = sv("path", { d: dpath }, gBars); e.style.fill = vgrad(s.colors[i], 1, 0.78); addMark(p.day, e);
+            var e = sv("path", { d: dpath }, gBars); e.style.fill = vgrad((p.colors || s.colors)[i], 1, 0.78); addMark(p.day, e);
           });
         });
       }
     });
+    var autoRefs = [];
     (cfg.refs || []).forEach(function (r) {
       if (r.v < nt.lo || r.v > nt.hi) return;
-      var y = Y(r.v);
-      sv("line", { class: "ref", x1: m.l, x2: W - m.r, y1: y, y2: y }, gRefs);
-      if (r.label) pill(gLab, W - m.r - 4, Math.max(11, y - 12), r.label, "end", "ref-p");
+      var y = Y(r.v), segs = [[m.l, W - m.r]];
+      // pas d'objectif du jour pendant une période hors statistiques : la ligne s'interrompt sur la bande
+      if (!r.keep) offX.forEach(function (o) {
+        var nx = [];
+        segs.forEach(function (g) { if (o[1] <= g[0] || o[0] >= g[1]) { nx.push(g); return; } if (o[0] > g[0]) nx.push([g[0], o[0]]); if (o[1] < g[1]) nx.push([o[1], g[1]]); });
+        segs = nx;
+      });
+      segs.forEach(function (g) { if (g[1] - g[0] > 1) sv("line", { class: "ref", x1: g[0], x2: g[1], y1: y, y2: y }, gRefs); });
+      if (r.label) { if (r.auto) autoRefs.push([r, y]); else pill(gLab, W - m.r - 4, Math.max(11, y - 12), r.label, "end", "ref-p"); }
     });
     cfg.series.forEach(function (s) {
       if (s.type !== "line") return;
@@ -2242,7 +2355,7 @@ var BODY = (function () {
       // segments continus (une interruption si un jour manque, sauf séries « connect »)
       var runs = [], run = [], prev = null;
       pts.forEach(function (p) {
-        if (prev !== null && !s.connect && p.day - prev > 1) { runs.push(run); run = []; }
+        if (prev !== null && ((!s.connect && p.day - prev > 1) || p.cut)) { runs.push(run); run = []; }
         run.push([X(p.day), Y(p.v)]); prev = p.day;
       });
       runs.push(run);
@@ -2260,7 +2373,7 @@ var BODY = (function () {
       var many = pts.length > 60;
       if (s.dots) pts.forEach(function (p) {
         var c = sv("circle", { cx: X(p.day), cy: Y(p.v), r: many ? Math.min(2.2, s.r || 3) : (s.r || 3), "stroke-width": many ? 1 : 1.5 }, gDots);
-        c.style.fill = s.color; c.style.stroke = "var(--ring)"; if (s.dotOpacity) c.style.fillOpacity = s.dotOpacity;
+        c.style.fill = p.color || s.color; c.style.stroke = "var(--ring)"; if (s.dotOpacity) c.style.fillOpacity = s.dotOpacity;
         addMark(p.day, c);
       });
       var lp = pts[pts.length - 1];
@@ -2273,6 +2386,39 @@ var BODY = (function () {
       if (s.endLabel && pts.length) pill(gHi, Math.min(X(lp.day) + 8, W - m.r), Math.max(11, Y(lp.v) - 14), s.endLabel(lp), X(lp.day) + 60 > W ? "end" : "start", "val-p");
     });
 
+    // repères « auto » (référence avant vacances) : dans la bande de leur période si la place suffit, sinon à gauche ou
+    // à droite, au-dessus ou au-dessous de la ligne, là où l'étiquette ne cache ni une pesée ni une autre étiquette
+    if (autoRefs.length) {
+      var obst = [], each = function (sel, fn) { Array.prototype.forEach.call(sel, fn); };
+      var box = function (e) { var x = +e.getAttribute("x"), y = +e.getAttribute("y"); return [x, y, x + (+e.getAttribute("width")), y + (+e.getAttribute("height") || 18)]; };
+      cfg.series.forEach(function (s) { (s.points || []).forEach(function (p) { if (p.v !== null && p.v !== undefined && p.day >= d0 && p.day <= d1) obst.push([X(p.day) - 6, Y(p.v) - 6, X(p.day) + 6, Y(p.v) + 6]); }); });
+      each(gHi.querySelectorAll("rect"), function (e) { obst.push(box(e)); });
+      each(gHi.querySelectorAll("circle"), function (e) { var cx = +e.getAttribute("cx"), cy = +e.getAttribute("cy"), rr = +e.getAttribute("r"); obst.push([cx - rr, cy - rr, cx + rr, cy + rr]); });
+      each(gLab.querySelectorAll("rect"), function (e) { obst.push(box(e)); });
+      offX.forEach(function (o) { obst.push([o[0], m.t - 14, o[1], m.t + 6]); });
+      autoRefs.forEach(function (a) {
+        var r = a[0], up = Math.max(11, a[1] - 12), dn = Math.min(m.t + ph - 10, a[1] + 12), best = null;
+        var band = offX.filter(function (o) { return o[2] === r.band; })[0], xc = band ? (band[0] + band[1]) / 2 : 0;
+        var pos = (band ? [[xc, up, "middle", band], [xc, dn, "middle", band]] : []).concat([[m.l + 4, up, "start"], [W - m.r - 4, up, "end"], [m.l + 4, dn, "start"], [W - m.r - 4, dn, "end"]]), cands = [];
+        // texte complet d'abord, à chaque place ; la version courte seulement si aucune place n'est libre
+        [r.label].concat(r.short ? [r.short] : []).forEach(function (t) { pos.forEach(function (c) { cands.push({ x: c[0], y: c[1], a: c[2], band: c[3] || null, t: t }); }); });
+        cands.some(function (c) {
+          var g = pill(gLab, c.x, c.y, c.t, c.a, "ref-p"), b = box(g.querySelector("rect"));
+          var hits = c.band && (b[0] < c.band[0] + 2 || b[2] > c.band[1] - 2) ? 1e9 : obst.filter(function (o) { return o[0] < b[2] && o[2] > b[0] && o[1] < b[3] && o[3] > b[1]; }).length;
+          if (!best || hits < best.hits) { if (best) best.g.remove(); best = { g: g, hits: hits, b: b }; } else g.remove();
+          return hits === 0;
+        });
+        if (best) obst.push(best.b);
+      });
+    }
+    // libellé de chaque période en haut de sa bande ; trop long, la version courte, sans sortir du graphique
+    offX.forEach(function (o) {
+      var xc = (o[0] + o[1]) / 2, txt = o[2].label, yl = m.t - 4, g = pill(gLab, xc, yl, txt, "middle", "off-p");
+      var wd = function () { return +g.querySelector("rect").getAttribute("width") || 0; };
+      if (wd() > o[1] - o[0] - 4 && OFF.short(o[2]) !== txt) { g.remove(); txt = OFF.short(o[2]); g = pill(gLab, xc, yl, txt, "middle", "off-p"); }
+      var w0 = wd(), left = Math.max(m.l, Math.min(W - m.r - w0, xc - w0 / 2));
+      if (Math.abs(left - (xc - w0 / 2)) > 0.5) { g.remove(); pill(gLab, left + 8, yl, txt, "start", "off-p"); }
+    });
     // survol : seuls les éléments du jour quitté et du jour visé changent
     var cross = sv("line", { class: "cross", y1: m.t, y2: m.t + ph }, svg);
     var hit = sv("rect", { x: m.l, y: 0, width: pw, height: H, fill: "transparent" }, svg);
@@ -2356,7 +2502,7 @@ var BODY = (function () {
      marqueurs de séance et de pesée, anneau de sélection qui glisse d'un jour à l'autre,
      et panneau de détail du jour choisi. Toucher un jour suffit : plus besoin d'infobulle. */
   var CAL_BASE = [["kcal", "Calories"], ["prot", "Protéines"], ["bal", "Bilan"], ["steps", "Pas"]];
-  var CAL_KEY = "suivi-repas-entrainement:jour-par-jour", CAL_RO = null, CAL_CTX = { hr: null };
+  var CAL_KEY = "suivi-repas-entrainement:jour-par-jour", CAL_RO = null, CAL_CTX = { hr: null, off: [] };
   // sommeil et FC proposés seulement quand l'export Santé les contient
   function calMetrics() {
     var m = state.model, out = CAL_BASE.slice();
@@ -2370,6 +2516,13 @@ var BODY = (function () {
     var mix = function (v, a) { return "color-mix(in oklab, var(" + v + ") " + Math.round(a) + "%, var(--surface))"; };
     var none = { bg: "var(--surface-2)", v: "–", vc: "–", hit: false };
     if (!rec) return none;
+    // jour hors statistiques pour cette donnée : valeur brute, teinte neutre hachurée, jamais « objectif atteint »
+    var ok = { kcal: "kcal", prot: "prot", bal: "balance", steps: "steps" }[metric] || null;
+    if (ok && isOff(rec, ok)) {
+      var x = rv(rec, ok);
+      if (x === null) return { bg: "var(--surface-2)", v: "–", vc: "–", hit: false, off: true };
+      return { bg: "var(--off-cell)", v: ok === "prot" ? fmt(x) + " g" : ok === "balance" ? sfmt(x) : fmt(x), vc: ok === "prot" ? fmt(x) : ok === "balance" ? (x > 0 ? "+" : x < 0 ? "−" : "") + kfmt(Math.abs(x)) : kfmt(x), hit: false, off: true };
+    }
     if (metric === "prot") {
       if (rec.prot === null) return none;
       var p = rec.prot / T.prot;
@@ -2409,7 +2562,9 @@ var BODY = (function () {
     else if (metric === "hr") scale = '<span>plus basse</span>' + sw([mix("--d1", 58), mix("--d1", 30), "var(--cal-mid)", mix("--d7", 30), mix("--d7", 58)]) + '<span>plus haute</span><span class="dk">gris : moyenne de la période' + (CAL_CTX.hr !== null ? ", " + fmt(CAL_CTX.hr) + " bpm" : "") + '</span>';
     else if (metric === "steps") scale = '<span>peu</span>' + sw([mix("--d3", 14), mix("--d3", 30), mix("--d3", 46), mix("--d3", 62)]) + '<span>' + fmt(C.steps || 10000) + ' pas</span><span class="dk"><i class="dk-hit"></i>objectif atteint</span>';
     else scale = '<span>sous la cible</span>' + sw([mix("--d1", 64), mix("--d1", 34), "var(--cal-mid)", mix("--d2", 34), mix("--d2", 64)]) + '<span>au-dessus</span><span class="dk">gris : à ±5 %</span>';
-    return scale + '<span class="dk"><i class="dk-s"></i>séance</span><span class="dk"><i class="dk-w"></i>pesée</span>';
+    var sc = { kcal: ["nutrition"], prot: ["nutrition"], bal: ["nutrition", "activite"], steps: ["activite"] }[metric] || [];
+    var offL = (CAL_CTX.off || []).filter(function (p) { return sc.some(function (k) { return p.scope[k]; }); });
+    return scale + (offL.length ? '<span class="dk"><i class="dk-off"></i>' + esc(offL.map(function (p) { return OFF.short(p); }).join(", ")) + ' : hors statistiques</span>' : "") + '<span class="dk"><i class="dk-s"></i>séance</span><span class="dk"><i class="dk-w"></i>pesée</span>';
   }
   function dayDetailHTML(d) {
     if (d === null || d === undefined) return '<p class="dd-none">Aucun jour avec des données sur cette période.</p>';
@@ -2417,22 +2572,36 @@ var BODY = (function () {
     m.days.forEach(function (x) { if (x.day === d) rec = x; });
     var ses = m.sessions.filter(function (s) { return s.day === d; });
     var t = dLong(d); t = t.charAt(0).toUpperCase() + t.slice(1);
-    var h = '<div class="dd-h"><b>' + t + '</b>' + ses.map(function (s) { return '<span class="dd-chip">' + esc(s.name) + '</span>'; }).join("") + '</div>';
-    if (rec && rec.kcal !== null) {
-      h += '<div class="dd-k"><span class="dd-big">' + fmt(rec.kcal) + '<small>kcal</small></span><span class="dd-pc">' + fmt(rec.kcal / T.kcal * 100) + ' % de la cible · ' + sfmt(rec.kcal - T.kcal) + '</span></div>' + gaugeHTML(rec.kcal, T.kcal, "range");
-      if (rec.prot !== null && rec.carb !== null && rec.fat !== null) {
-        var p = rec.prot * 4, c = rec.carb * 4, f = rec.fat * 9, tt = p + c + f || 1;
-        h += '<div class="dd-mac" role="img" aria-label="Part des kcal : protéines ' + fmt(p / tt * 100) + ' %, glucides ' + fmt(c / tt * 100) + ' %, lipides ' + fmt(f / tt * 100) + ' %"><i style="flex:' + p.toFixed(0) + ';background:var(--d2)"></i><i style="flex:' + c.toFixed(0) + ';background:var(--d3)"></i><i style="flex:' + f.toFixed(0) + ';background:var(--d1)"></i></div>' +
-          '<div class="dd-macl"><span><i style="background:var(--d2)"></i>Protéines ' + fmt(rec.prot) + ' g</span><span><i style="background:var(--d3)"></i>Glucides ' + fmt(rec.carb) + ' g</span><span><i style="background:var(--d1)"></i>Lipides ' + fmt(rec.fat) + ' g</span></div>';
+    // jour hors statistiques : valeurs brutes, sans objectif, sans jauge ni pourcentage de la cible
+    var oN = isOff(rec, "kcal"), oW = isOff(rec, "weight"), oA = isOff(rec, "steps"), oB = isOff(rec, "balance"), OS = "hors statistiques";
+    var K = rv(rec, "kcal"), Pr = rv(rec, "prot"), Ca = rv(rec, "carb"), Fa = rv(rec, "fat");
+    var h = '<div class="dd-h"><b>' + t + '</b>' + (rec && rec.off ? '<span class="dd-chip dd-off">' + esc(rec.off.label) + '</span>' : "") + ses.map(function (s) { return '<span class="dd-chip">' + esc(s.name) + '</span>'; }).join("") + '</div>';
+    if (rec && K !== null) {
+      h += '<div class="dd-k"><span class="dd-big">' + fmt(K) + '<small>kcal</small></span><span class="dd-pc">' + (oN ? OS : fmt(K / T.kcal * 100) + ' % de la cible · ' + sfmt(K - T.kcal)) + '</span></div>' + (oN ? "" : gaugeHTML(K, T.kcal, "range"));
+      if (Pr !== null && Ca !== null && Fa !== null) {
+        var p = Pr * 4, c = Ca * 4, f = Fa * 9, tt = p + c + f || 1;
+        h += '<div class="dd-mac' + (oN ? " dd-moff" : "") + '" role="img" aria-label="Part des kcal : protéines ' + fmt(p / tt * 100) + ' %, glucides ' + fmt(c / tt * 100) + ' %, lipides ' + fmt(f / tt * 100) + ' %"><i style="flex:' + p.toFixed(0) + ';background:var(--d2)"></i><i style="flex:' + c.toFixed(0) + ';background:var(--d3)"></i><i style="flex:' + f.toFixed(0) + ';background:var(--d1)"></i></div>' +
+          '<div class="dd-macl"><span><i style="background:var(--d2)"></i>Protéines ' + fmt(Pr) + ' g</span><span><i style="background:var(--d3)"></i>Glucides ' + fmt(Ca) + ' g</span><span><i style="background:var(--d1)"></i>Lipides ' + fmt(Fa) + ' g</span></div>';
       }
     } else if (rec && rec.excluded) h += '<p class="dd-none">Repas exclus des moyennes ce jour-là (saisie incomplète).</p>';
-    else h += '<p class="dd-none">Repas non saisis ce jour-là.</p>';
+    else h += '<p class="dd-none">' + (oN ? "Repas non suivis ce jour-là." : "Repas non saisis ce jour-là.") + '</p>';
     var tiles = [];
-    if (rec && rec.prot !== null) { var lw = lastWeightBefore(m, d); tiles.push(["Protéines", fmt(rec.prot) + " g", (lw ? fmt(rec.prot / lw, 1) + " g/kg · " : "") + fmt(rec.prot / T.prot * 100) + " % de la cible", gaugeHTML(rec.prot, T.prot)]); }
-    if (rec && rec.weight !== null) tiles.push(["Pesée", fmt(rec.weight, 2) + " kg", m.start ? sfmt(rec.weight - m.start.weight, 2) + " kg depuis le départ" : "", ""]);
-    if (rec && rec.steps !== null) tiles.push(["Pas", fmt(rec.steps), C.steps ? fmt(rec.steps / C.steps * 100) + " % de l'objectif" : "", C.steps ? gaugeHTML(rec.steps, C.steps) : ""]);
-    if (rec && rec.burn !== null) tiles.push(["Dépense", fmt(rec.burn) + " kcal", rec.rest !== null && rec.active !== null ? fmt(rec.rest) + " repos + " + fmt(rec.active) + " activité" : "", ""]);
-    if (rec && rec.balance !== null) tiles.push(["Bilan", sfmt(rec.balance) + " kcal", rec.balance < 0 ? "déficit" : "surplus", ""]);
+    if (rec && Pr !== null) { var lw = lastWeightBefore(m, d); tiles.push(oN ? ["Protéines", fmt(Pr) + " g", (lw ? fmt(Pr / lw, 1) + " g/kg · " : "") + OS, ""] : ["Protéines", fmt(rec.prot) + " g", (lw ? fmt(rec.prot / lw, 1) + " g/kg · " : "") + fmt(rec.prot / T.prot * 100) + " % de la cible", gaugeHTML(rec.prot, T.prot)]); }
+    var Wv = rv(rec, "weight");
+    if (rec && Wv !== null) {
+      var ri = oW ? null : returnInfo(d), wp = [];
+      if (oW) wp.push(OS);
+      else {
+        if (ri) wp.push("retour de vacances : " + sfmt(Wv - ri.ref.v, 2) + " kg vs avant");
+        else if (m.start) wp.push(sfmt(Wv - m.start.weight, 2) + " kg depuis le départ");
+        if (OFF.slopeSkip(d)) wp.push("exclue de la pente");
+      }
+      tiles.push(["Pesée", fmt(Wv, 2) + " kg", wp.join(" · "), ""]);
+    }
+    var St = rv(rec, "steps"), Bu = rv(rec, "burn"), Rs = rv(rec, "rest"), Ac = rv(rec, "active"), Ba = rv(rec, "balance");
+    if (rec && St !== null) tiles.push(oA ? ["Pas", fmt(St), OS, ""] : ["Pas", fmt(rec.steps), C.steps ? fmt(rec.steps / C.steps * 100) + " % de l'objectif" : "", C.steps ? gaugeHTML(rec.steps, C.steps) : ""]);
+    if (rec && Bu !== null) tiles.push(["Dépense", fmt(Bu) + " kcal", oA ? OS : Rs !== null && Ac !== null ? fmt(Rs) + " repos + " + fmt(Ac) + " activité" : "", ""]);
+    if (rec && Ba !== null) tiles.push(["Bilan", sfmt(Ba) + " kcal", oB ? OS : Ba < 0 ? "déficit" : "surplus", ""]);
     if (rec && rec.sleep !== null) tiles.push(["Sommeil", hm(rec.sleep), "objectif " + hm(C.sleep), gaugeHTML(rec.sleep, C.sleep)]);
     if (rec && rec.hr !== null) {
       var hb = avg(m.days.filter(function (x) { return x.hr !== null && x.day < d && x.day >= d - 28; }), "hr"), dh = hb === null ? null : rec.hr - hb;
@@ -2440,12 +2609,13 @@ var BODY = (function () {
     }
     ses.forEach(function (s) { tiles.push(["Séance", esc(s.name), s.doneSets + " séries · " + tonnes(s.volume) + (s.minutes ? " · " + dur(s.minutes) : ""), ""]); });
     if (tiles.length) h += '<div class="dd-tiles">' + tiles.map(function (x) { return '<div class="dd-t"><span>' + x[0] + '</span><b>' + x[1] + '</b>' + (x[3] || "") + (x[2] ? '<small>' + x[2] + '</small>' : "") + '</div>'; }).join("") + '</div>';
+    if (rec && rec.off) h += '<p class="dd-none dd-offn">' + esc(rec.off.label) + " : " + OFF.scopeText(rec.off) + " affichés tels quels, sans objectif, et exclus de toutes les moyennes et de tous les totaux. Les séances comptent normalement.</p>";
     return h;
   }
   function calendarHTML(sl) {
     var m = state.model, T = m.targets, C = state.cfg || cfg(), metric = calMetric();
     var byDay = {}; m.days.forEach(function (d) { byDay[d.day] = d; });
-    CAL_CTX.hr = avg(sl.days.filter(function (d) { return d.hr !== null; }), "hr");
+    CAL_CTX.hr = avg(sl.days.filter(function (d) { return d.hr !== null; }), "hr"); CAL_CTX.off = sl.offs || [];
     var sesBy = {}; m.sessions.forEach(function (s) { (sesBy[s.day] = sesBy[s.day] || []).push(s); });
     // jour choisi : celui gardé s'il est dans la période, sinon le dernier jour avec des données
     var sel = state.calDay;
@@ -2464,15 +2634,16 @@ var BODY = (function () {
         var rec = byDay[d], ses = sesBy[d] || [], inP = d >= sl.d0 && d <= sl.d1;
         if (!inP || (!rec && !ses.length)) { h += '<div class="dcell off' + (inP ? "" : " out") + '" style="--i:' + i + '"><span class="dn">' + D(d).getUTCDate() + '</span></div>'; continue; }
         var c = calCell(rec, metric, T, C), lab = dLong(d);
-        if (rec && rec.kcal !== null) lab += ", " + fmt(rec.kcal) + " kcal";
-        if (rec && rec.prot !== null) lab += ", " + fmt(rec.prot) + " g de protéines";
-        if (rec && rec.weight !== null) lab += ", pesée " + fmt(rec.weight, 1) + " kg";
+        if (rec && rv(rec, "kcal") !== null) lab += ", " + fmt(rv(rec, "kcal")) + " kcal";
+        if (rec && rv(rec, "prot") !== null) lab += ", " + fmt(rv(rec, "prot")) + " g de protéines";
+        if (rec && rv(rec, "weight") !== null) lab += ", pesée " + fmt(rv(rec, "weight"), 1) + " kg";
         if (rec && rec.sleep !== null) lab += ", sommeil " + hm(rec.sleep);
         if (rec && rec.hr !== null) lab += ", FC au repos " + fmt(rec.hr) + " bpm";
         if (ses.length) lab += ", séance " + ses.map(function (s) { return s.name; }).join(" et ");
-        h += '<button type="button" class="dcell' + (c.hit ? " hit" : "") + '" data-day="' + d + '" style="--i:' + i + ';background-color:' + c.bg + '" aria-pressed="' + (d === sel ? "true" : "false") + '" aria-label="' + esc(lab) + '">' +
+        if (rec && rec.off) lab += ", " + rec.off.label + ", hors statistiques";
+        h += '<button type="button" class="dcell' + (c.hit ? " hit" : "") + (c.off ? " offd" : "") + '" data-day="' + d + '" style="--i:' + i + ';background-color:' + c.bg + '" aria-pressed="' + (d === sel ? "true" : "false") + '" aria-label="' + esc(lab) + '">' +
           '<span class="dn">' + D(d).getUTCDate() + '</span><b class="dv">' + c.v + '</b><b class="dvc">' + c.vc + '</b>' +
-          (rec && rec.weight !== null ? '<i class="dw" aria-hidden="true"></i>' : "") + (ses.length ? '<i class="ds" aria-hidden="true"></i>' : "") + '</button>';
+          (rec && rv(rec, "weight") !== null ? '<i class="dw" aria-hidden="true"></i>' : "") + (ses.length ? '<i class="ds" aria-hidden="true"></i>' : "") + '</button>';
       }
     }
     h += '<span class="dring" aria-hidden="true"></span></div><div class="dleg" id="calLeg">' + calLegend(metric, T, C) + '</div></div>';
@@ -2510,7 +2681,7 @@ var BODY = (function () {
       m.days.forEach(function (d) { byDay[d.day] = d; });
       cells.forEach(function (c) {
         var cc = calCell(byDay[+c.getAttribute("data-day")], metric, T, C);
-        c.style.backgroundColor = cc.bg; c.classList.toggle("hit", !!cc.hit);
+        c.style.backgroundColor = cc.bg; c.classList.toggle("hit", !!cc.hit); c.classList.toggle("offd", !!cc.off);
         c.querySelector(".dv").textContent = cc.v; c.querySelector(".dvc").textContent = cc.vc;
       });
       var lg = $("#calLeg"); if (lg) lg.innerHTML = calLegend(metric, T, C);
@@ -2553,23 +2724,25 @@ var BODY = (function () {
       stat("Protéines", fmt(pAvg), "g", (lastW ? fmt(pAvg / lastW, 1) + " g/kg · " : "") + (sh ? fmt(sh.p * 100) + "\u00a0% des kcal" : ""), "var(--d2)", gaugeHTML(pAvg, T.prot)) +
       stat("Glucides", fmt(avg(days, "carb")), "g", sh ? fmt(sh.c * 100) + "\u00a0% des kcal" : "", "var(--d3)") +
       stat("Lipides", fmt(avg(days, "fat")), "g", sh ? fmt(sh.f * 100) + "\u00a0% des kcal" : "", "var(--d1)") +
-      stat("Fibres", fmt(avg(days, "fiber"), 1), "g", "repère " + FIBER_REF + " g" + (count(days, "fiber") < days.length ? " · " + count(days, "fiber") + " j. renseignés" : ""), "var(--d4)", gaugeHTML(avg(days, "fiber"), FIBER_REF)) +
+      stat("Fibres", fmt(avg(days, "fiber"), 1), "g", "repère " + FIBER_REF + " g" + (count(days, "fiber") < days.filter(function (d) { return !isOff(d, "fiber"); }).length ? " · " + count(days, "fiber") + " j. renseignés" : ""), "var(--d4)", gaugeHTML(avg(days, "fiber"), FIBER_REF)) +
       stat("Pas", fmt(avg(days, "steps")), "", "dépense " + fmt(avg(days, "burn")) + " kcal", null, state.cfg && state.cfg.steps ? gaugeHTML(avg(days, "steps"), state.cfg.steps) : "") +
       '</div>';
     var dayMap = {}; days.forEach(function (d) { dayMap[d.day] = d; });
+    // jours hors statistiques : valeurs brutes en gris, avec le nom de la période
+    var offTip = function (r) { return r && r.off ? [r.off.label + " : hors statistiques (" + OFF.scopeText(r.off) + ")"] : []; };
     var tipDay = function (d) {
       var r = dayMap[d]; if (!r) return { title: dLong(d), rows: [{ value: "–", label: "jour non saisi" }] };
-      var rows = [];
-      if (r.kcal !== null) rows.push({ value: fmt(r.kcal) + " kcal", label: "apport", color: "var(--d1)" });
-      if (r.burn !== null) rows.push({ value: fmt(r.burn) + " kcal", label: "dépense Garmin", color: "var(--d5)" });
-      if (r.balance !== null) rows.push({ value: sfmt(r.balance) + " kcal", label: "bilan" });
-      return { title: dLong(d), rows: rows, extra: r.rest !== null && r.active !== null ? ["Dépense : " + fmt(r.rest) + " kcal au repos + " + fmt(r.active) + " kcal d'activité"] : [] };
+      var rows = [], K = rv(r, "kcal"), Bu = rv(r, "burn"), L = rv(r, "balance"), RS = rv(r, "rest"), AC = rv(r, "active");
+      if (K !== null) rows.push({ value: fmt(K) + " kcal", label: "apport", color: isOff(r, "kcal") ? OFFC : "var(--d1)" });
+      if (Bu !== null) rows.push({ value: fmt(Bu) + " kcal", label: "dépense Garmin", color: isOff(r, "burn") ? OFFC : "var(--d5)" });
+      if (L !== null) rows.push({ value: sfmt(L) + " kcal", label: "bilan" });
+      return { title: dLong(d), rows: rows, extra: (RS !== null && AC !== null ? ["Dépense : " + fmt(RS) + " kcal au repos + " + fmt(AC) + " kcal d'activité"] : []).concat(offTip(r)) };
     };
-    var cumul = sum(bals, "balance");
+    var cumul = sum(bals, "balance"), offNA = offBands(sl, ["nutrition", "activite"]).length;
     var html = stats +
       '<div class="grid2">' +
       card(null, "Apport et dépense", "kcal par jour", key("rect", "var(--d1)", "apport") + key("line", "var(--d5)", "dépense Garmin") + key("dash", "var(--ink-2)", "cible " + fmt(T.kcal)), '<div class="chart" id="c-kcal"></div>') +
-      card(null, "Bilan du jour", "Apport moins dépense Garmin · cumul " + sfmt(cumul) + " kcal ≈ " + fmt(Math.abs(cumul) / KCAL_PER_KG, 2) + " kg", key("rect", "var(--d1)", "déficit") + key("rect", "var(--d2)", "surplus"), '<div class="chart" id="c-bal"></div>') +
+      card(null, "Bilan du jour", "Apport moins dépense Garmin · cumul " + sfmt(cumul) + " kcal ≈ " + fmt(Math.abs(cumul) / KCAL_PER_KG, 2) + " kg" + (offNA ? ", sans les jours hors statistiques" : ""), key("rect", "var(--d1)", "déficit") + key("rect", "var(--d2)", "surplus"), '<div class="chart" id="c-bal"></div>') +
       card(null, "Protéines", "g par jour", key("rect", "var(--d2)", "protéines") + key("dash", "var(--ink-2)", "cible " + fmt(T.prot) + " g"), '<div class="chart" id="c-prot"></div>') +
       card(null, "Répartition des macros", "Part des kcal (4 / 4 / 9 kcal par g)", key("rect", "var(--d2)", "protéines") + key("rect", "var(--d3)", "glucides") + key("rect", "var(--d1)", "lipides"), '<div class="chart" id="c-mac"></div>') +
       card(null, "Fibres", "g par jour", key("rect", "var(--d4)", "fibres") + key("dash", "var(--ink-2)", "repère " + FIBER_REF + " g"), '<div class="chart" id="c-fib"></div>') +
@@ -2581,18 +2754,24 @@ var BODY = (function () {
         }).join("") + '</tbody></table></div>');
     el.innerHTML = html;
     var base = { d0: sl.d0, d1: sl.d1, height: 220 };
-    var P = function (k) { return days.filter(function (d) { return d[k] !== null; }).map(function (d) { return { day: d.day, v: d[k] }; }); };
+    // points : valeurs des calculs, plus les valeurs brutes des jours hors statistiques, en gris
+    var P = function (k) { return days.filter(function (d) { return rv(d, k) !== null; }).map(function (d) { return isOff(d, k) ? { day: d.day, v: rv(d, k), color: OFFC } : { day: d.day, v: d[k] }; }); };
+    var Pon = function (k) { return P(k).filter(function (p) { return !p.color; }); }, Poff = function (k) { return P(k).filter(function (p) { return p.color; }); };
+    var OFF3 = ["var(--off-ink)", "var(--off-ink-2)", "var(--off-ink-3)"];
     timeChart($("#c-kcal"), Object.assign({}, base, {
       label: "Apport et dépense en kcal",
-      series: [{ type: "bar", name: "apport", color: "var(--d1)", points: P("kcal") }, { type: "line", name: "dépense", color: "var(--d5)", points: P("burn"), dots: true, r: 2.6, width: 2 }],
-      refs: [{ v: T.kcal, label: "cible " + fmt(T.kcal) }], tip: tipDay,
+      series: [{ type: "bar", name: "apport", color: "var(--d1)", points: P("kcal") }, { type: "line", name: "dépense", color: "var(--d5)", points: Pon("burn"), dots: true, r: 2.6, width: 2 }]
+        .concat(Poff("burn").length ? [{ type: "line", name: "dépense hors statistiques", color: OFFC, points: Poff("burn"), dots: true, noLine: true, r: 2.6 }] : []),
+      refs: [{ v: T.kcal, label: "cible " + fmt(T.kcal) }], tip: tipDay, off: offBands(sl, ["nutrition", "activite"]),
       yFmt: function (v) { return v >= 1000 ? fmt(v / 1000, v % 1000 ? 1 : 0) + "k" : fmt(v); }
     }));
     timeChart($("#c-bal"), Object.assign({}, base, {
       label: "Bilan du jour en kcal",
-      series: [{ type: "bar", name: "bilan", color: "var(--d2)", negColor: "var(--d1)", points: P("balance") }],
+      series: [{ type: "bar", name: "bilan", color: "var(--d2)", negColor: "var(--d1)", points: P("balance") }], off: offBands(sl, ["nutrition", "activite"]),
       tip: function (d) {
-        var r = dayMap[d]; if (!r || r.balance === null) return { title: dLong(d), rows: [{ value: "–", label: "pas de bilan" }] };
+        var r = dayMap[d];
+        if (r && r.off && r.balance === null) return { title: dLong(d), rows: [{ value: rv(r, "balance") === null ? "–" : sfmt(rv(r, "balance")) + " kcal", label: "bilan brut", color: OFFC }], extra: offTip(r).concat(["Pas compté dans le cumul"]) };
+        if (!r || r.balance === null) return { title: dLong(d), rows: [{ value: "–", label: "pas de bilan" }] };
         var acc = sum(bals.filter(function (x) { return x.day <= d; }), "balance");
         return { title: dLong(d), rows: [{ value: sfmt(r.balance) + " kcal", label: r.balance < 0 ? "déficit" : "surplus", color: r.balance < 0 ? "var(--d1)" : "var(--d2)" }], extra: ["Cumul depuis le début de la période : " + sfmt(acc) + " kcal"] };
       },
@@ -2601,35 +2780,38 @@ var BODY = (function () {
     timeChart($("#c-prot"), Object.assign({}, base, {
       label: "Protéines en grammes",
       series: [{ type: "bar", name: "protéines", color: "var(--d2)", points: P("prot") }],
-      refs: [{ v: T.prot, label: "cible " + fmt(T.prot) + " g" }],
+      refs: [{ v: T.prot, label: "cible " + fmt(T.prot) + " g" }], off: offBands(sl, ["nutrition"]),
       tip: function (d) {
-        var r = dayMap[d]; if (!r || r.prot === null) return { title: dLong(d), rows: [{ value: "–", label: "non saisi" }] };
+        var r = dayMap[d];
+        if (r && isOff(r, "prot")) { var lw0 = lastWeightBefore(m, d), pr = rv(r, "prot"); return { title: dLong(d), rows: [{ value: pr === null ? "–" : fmt(pr, 1) + " g", label: "protéines", color: OFFC }].concat(pr !== null && lw0 ? [{ value: fmt(pr / lw0, 2), label: "g par kg" }] : []), extra: offTip(r) }; }
+        if (!r || r.prot === null) return { title: dLong(d), rows: [{ value: "–", label: "non saisi" }] };
         return { title: dLong(d), rows: [{ value: fmt(r.prot, 1) + " g", label: "protéines", color: "var(--d2)" }, { value: sfmt(r.prot - T.prot, 1) + " g", label: "vs cible" }, { value: fmt(r.ppk, 2), label: "g par kg" }] };
       }
     }));
     timeChart($("#c-mac"), Object.assign({}, base, {
       label: "Répartition des macronutriments en pourcentage des kcal", fixed: [0, 100], fixedTicks: [0, 25, 50, 75, 100],
       yFmt: function (v) { return v + "\u00a0%"; },
-      series: [{ type: "stack", colors: ["var(--d2)", "var(--d3)", "var(--d1)"], points: days.filter(function (d) { return d.prot !== null && d.carb !== null && d.fat !== null; }).map(function (d) { var p = d.prot * 4, c = d.carb * 4, f = d.fat * 9, t = p + c + f || 1; return { day: d.day, parts: [p / t * 100, c / t * 100, f / t * 100] }; }) }],
+      series: [{ type: "stack", colors: ["var(--d2)", "var(--d3)", "var(--d1)"], points: days.filter(function (d) { return rv(d, "prot") !== null && rv(d, "carb") !== null && rv(d, "fat") !== null; }).map(function (d) { var p = rv(d, "prot") * 4, c = rv(d, "carb") * 4, f = rv(d, "fat") * 9, t = p + c + f || 1, o = { day: d.day, parts: [p / t * 100, c / t * 100, f / t * 100] }; if (isOff(d, "prot")) o.colors = OFF3; return o; }) }],
+      off: offBands(sl, ["nutrition"]),
       tip: function (d) {
-        var r = dayMap[d]; if (!r || r.prot === null) return { title: dLong(d), rows: [{ value: "–", label: "non saisi" }] };
-        var p = r.prot * 4, c = r.carb * 4, f = r.fat * 9, t = p + c + f || 1;
-        return { title: dLong(d), rows: [{ value: fmt(p / t * 100) + "\u00a0%", label: "protéines · " + fmt(r.prot, 1) + " g", color: "var(--d2)" }, { value: fmt(c / t * 100) + "\u00a0%", label: "glucides · " + fmt(r.carb, 1) + " g", color: "var(--d3)" }, { value: fmt(f / t * 100) + "\u00a0%", label: "lipides · " + fmt(r.fat, 1) + " g", color: "var(--d1)" }] };
+        var r = dayMap[d]; if (!r || rv(r, "prot") === null || rv(r, "carb") === null || rv(r, "fat") === null) return { title: dLong(d), rows: [{ value: "–", label: "non saisi" }], extra: offTip(r) };
+        var o = isOff(r, "prot"), rp = rv(r, "prot"), rc = rv(r, "carb"), rf = rv(r, "fat"), p = rp * 4, c = rc * 4, f = rf * 9, t = p + c + f || 1;
+        return { title: dLong(d), rows: [{ value: fmt(p / t * 100) + "\u00a0%", label: "protéines · " + fmt(rp, 1) + " g", color: o ? OFF3[0] : "var(--d2)" }, { value: fmt(c / t * 100) + "\u00a0%", label: "glucides · " + fmt(rc, 1) + " g", color: o ? OFF3[1] : "var(--d3)" }, { value: fmt(f / t * 100) + "\u00a0%", label: "lipides · " + fmt(rf, 1) + " g", color: o ? OFF3[2] : "var(--d1)" }], extra: offTip(r) };
       }
     }));
     timeChart($("#c-fib"), Object.assign({}, base, {
       label: "Fibres en grammes",
       series: [{ type: "bar", name: "fibres", color: "var(--d4)", points: P("fiber") }],
-      refs: [{ v: FIBER_REF, label: "repère " + FIBER_REF + " g" }],
-      tip: function (d) { var r = dayMap[d]; return { title: dLong(d), rows: [{ value: r && r.fiber !== null ? fmt(r.fiber, 1) + " g" : "–", label: "fibres", color: "var(--d4)" }] }; }
+      refs: [{ v: FIBER_REF, label: "repère " + FIBER_REF + " g" }], off: offBands(sl, ["nutrition"]),
+      tip: function (d) { var r = dayMap[d], v = r ? rv(r, "fiber") : null; return { title: dLong(d), rows: [{ value: v !== null ? fmt(v, 1) + " g" : "–", label: "fibres", color: isOff(r, "fiber") ? OFFC : "var(--d4)" }], extra: offTip(r) }; }
     }));
     var stepsAvg = avg(days, "steps");
     timeChart($("#c-steps"), Object.assign({}, base, {
       label: "Nombre de pas",
       series: [{ type: "bar", name: "pas", color: "var(--d5)", points: P("steps") }],
-      refs: stepsAvg ? [{ v: stepsAvg, label: "moyenne " + fmt(stepsAvg) }] : [],
+      refs: stepsAvg ? [{ v: stepsAvg, label: "moyenne " + fmt(stepsAvg) }] : [], off: offBands(sl, ["activite"]),
       yFmt: function (v) { return v >= 1000 ? fmt(v / 1000, v % 1000 ? 1 : 0) + "k" : fmt(v); },
-      tip: function (d) { var r = dayMap[d]; return { title: dLong(d), rows: [{ value: r && r.steps !== null ? fmt(r.steps) : "–", label: "pas", color: "var(--d5)" }] }; }
+      tip: function (d) { var r = dayMap[d], v = r ? rv(r, "steps") : null; return { title: dLong(d), rows: [{ value: v !== null ? fmt(v) : "–", label: "pas", color: isOff(r, "steps") ? OFFC : "var(--d5)" }], extra: offTip(r) }; }
     }));
   }
 
@@ -2796,18 +2978,22 @@ var BODY = (function () {
     var ws = weeksOf(sl), hasS = m.days.some(function (d) { return d.sleep !== null; }), hasH = m.days.some(function (d) { return d.hr !== null; });
     var st = function (v, good, warn) { return v === null ? "" : '<i class="' + (good ? "good" : warn ? "warn" : "bad") + '"></i>'; };
     var rows = ws.map(function (w, i) {
-      var prev = i > 0 ? ws[i - 1] : null;
-      var dW = prev && prev.weight !== null && w.weight !== null ? w.weight - prev.weight : null;
-      var dk = w.kcal !== null ? w.kcal - T.kcal : null, dp = w.prot !== null ? w.prot - T.prot : null;
-      return '<tr><td><b>S' + isoWeek(w.monday) + '</b> <span class="dim">lun. ' + dShort(w.monday) + '</span></td><td>' + w.nDays + '/7</td>' +
-        '<td>' + fmt(w.kcal) + '</td><td><span class="pill">' + st(dk, dk !== null && Math.abs(dk) <= T.kcal * 0.1, dk !== null && Math.abs(dk) <= T.kcal * 0.2) + sfmt(dk) + '</span></td>' +
-        '<td>' + fmt(w.prot) + '</td><td><span class="pill">' + st(dp, dp !== null && dp >= 0, dp !== null && dp >= -T.prot * 0.15) + sfmt(dp) + '</span></td>' +
-        '<td>' + fmt(w.fiber, 1) + '</td><td>' + fmt(w.steps) + '</td>' + (hasS ? '<td>' + (w.sleep === null ? '<span class="dim">–</span>' : hm(w.sleep)) + '</td>' : "") + (hasH ? '<td>' + fmt(w.hr) + '</td>' : "") + '<td>' + fmt(w.burn) + '</td><td>' + sfmt(w.balance) + '</td>' +
-        '<td>' + fmt(w.weight, 2) + '</td><td>' + (dW === null ? '<span class="dim">–</span>' : sfmt(dW, 2)) + '</td>' +
+      var prev = i > 0 ? ws[i - 1] : null, pt = w.partial;
+      // semaine partielle (moins de 4 jours valides) : ni écart à la cible, ni comparaison avec la semaine d'avant ou d'après
+      var dW = prev && !pt && !prev.partial && prev.weight !== null && w.weight !== null ? w.weight - prev.weight : null;
+      var dk = !pt && w.kcal !== null ? w.kcal - T.kcal : null, dp = !pt && w.prot !== null ? w.prot - T.prot : null;
+      var td = function (h) { return '<td' + (pt ? ' class="pt"' : "") + '>' + h + '</td>'; }, none = '<span class="dim">–</span>';
+      var tags = (w.offDays ? ' <span class="wk-tag">' + w.offDays + ' j. hors stats</span>' : "") + (pt ? ' <span class="wk-tag part">semaine partielle</span>' : "");
+      return '<tr' + (pt ? ' class="wk-part"' : "") + '><td><b>S' + isoWeek(w.monday) + '</b> <span class="dim">lun. ' + dShort(w.monday) + '</span></td><td>' + w.nDays + '/7' + tags + '</td>' +
+        td(fmt(w.kcal)) + td(pt ? none : '<span class="pill">' + st(dk, dk !== null && Math.abs(dk) <= T.kcal * 0.1, dk !== null && Math.abs(dk) <= T.kcal * 0.2) + sfmt(dk) + '</span>') +
+        td(fmt(w.prot)) + td(pt ? none : '<span class="pill">' + st(dp, dp !== null && dp >= 0, dp !== null && dp >= -T.prot * 0.15) + sfmt(dp) + '</span>') +
+        td(fmt(w.fiber, 1)) + td(fmt(w.steps)) + (hasS ? '<td>' + (w.sleep === null ? none : hm(w.sleep)) + '</td>' : "") + (hasH ? '<td>' + fmt(w.hr) + '</td>' : "") + td(fmt(w.burn)) + td(sfmt(w.balance)) +
+        td(fmt(w.weight, 2)) + td(dW === null ? none : sfmt(dW, 2)) +
         '<td>' + w.sessions + '</td><td>' + w.doneSets + '</td><td>' + tonnes(w.volume) + '</td></tr>';
     }).join("");
     var table = '<div class="tscroll"><table class="tbl"><thead><tr><th>Semaine</th><th>Jours</th><th>Kcal moy.</th><th>vs cible</th><th>Prot. moy.</th><th>vs cible</th><th>Fibres</th><th>Pas</th>' + (hasS ? '<th>Sommeil</th>' : "") + (hasH ? '<th>FC repos</th>' : "") + '<th>Dépense</th><th>Bilan moy.</th><th>Poids moy.</th><th>Δ poids</th><th>Séances</th><th>Séries</th><th>Volume</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
-      '<p class="note">Moyennes calculées sur les jours saisis de chaque semaine (lundi au dimanche). Le bilan ne compte que les jours avec une dépense Garmin.</p>';
+      '<p class="note">Moyennes calculées sur les jours saisis de chaque semaine (lundi au dimanche). Le bilan ne compte que les jours avec une dépense Garmin.' +
+      (ws.some(function (w) { return w.offDays || w.partial; }) ? " Jours : jours valides (repas ou pesée), sans les jours hors statistiques. Moins de 4 jours valides : semaine partielle, en gris, sans écart à la cible ni Δ poids, et sans comparaison avec les semaines voisines. Séances, séries et volume comptent toujours." : "") + '</p>';
 
     var names = MUSCLES.slice();
     ws.forEach(function (w) { w.muscles.forEach(function (x) { if (names.indexOf(x.name) === -1) names.push(x.name); }); });
@@ -3481,8 +3667,18 @@ var BODY = (function () {
     m.targets = { kcal: C.kcal, prot: C.prot };
     (((store.meta || {}).exclude) || []).forEach(function (d) { ex[d] = 1; });
     m.days.forEach(function (d) {
+      // période hors statistiques : valeurs brutes gardées pour l'affichage (d.raw), retirées des calculs de sa portée
+      var p = OFF.at(d.day);
+      if (p) d.raw = { kcal: d.kcal, prot: d.prot, carb: d.carb, fat: d.fat, fiber: d.fiber, weight: d.weight, burn: d.burn, steps: d.steps, rest: d.rest, active: d.active, balance: d.balance };
       d.suspect = d.kcal !== null && d.kcal < C.kcal * 0.55;
       if (ex[d.day]) { d.excluded = true; d.rawKcal = d.kcal; d.kcal = d.prot = d.carb = d.fat = d.fiber = null; d.balance = null; }
+      if (p) {
+        d.off = p;
+        if (p.scope.nutrition) { d.kcal = d.prot = d.carb = d.fat = d.fiber = null; d.suspect = false; }
+        if (p.scope.activite) d.steps = d.burn = d.rest = d.active = null;
+        if (p.scope.poids) d.weight = null;
+        if (d.kcal === null || d.burn === null) d.balance = null;
+      }
     });
     state.model = m;
     state.history = annotate(buildHistory());
@@ -3496,18 +3692,52 @@ var BODY = (function () {
     pts.forEach(function (p) { sxx += (p[0] - mx) * (p[0] - mx); sxy += (p[0] - mx) * (p[1] - my); });
     return { slope: sxx ? sxy / sxx : 0, mx: mx, my: my };
   }
-  // Pente des pesées sur une fenêtre, et dépense réelle déduite des repas saisis sur la même fenêtre
+  // Dépense réelle sur des pesées et des repas d'un même bloc : apport moyen − pente des pesées × 7 700 kcal par kg
+  function tdeeFrom(lr, a, b, n) {
+    var m = state.model, food = m.days.filter(function (d) { return d.kcal !== null && d.day >= a && d.day <= b; });
+    if (food.length < Math.max(7, (b - a + 1) * 0.6)) return null;
+    var intake = avg(food, "kcal");
+    return { tdee: intake - lr.slope * KCAL_PER_KG, intake: intake, nFood: food.length, n: n, from: a, to: b, perWeek: lr.slope * 7, mean: lr.my,
+      watch: avg(m.days.filter(function (d) { return d.burn !== null && d.day >= a && d.day <= b; }), "burn") };
+  }
+  function tdeeOn(a0, b0) {
+    var w = state.model.days.filter(function (d) { return d.weight !== null && d.day >= a0 && d.day <= b0 && !OFF.slopeSkip(d.day); });
+    if (w.length < 5 || w[w.length - 1].day - w[0].day < 9) return null;
+    return tdeeFrom(linreg(w.map(function (d) { return [d.day, d.weight]; })), w[0].day, w[w.length - 1].day, w.length);
+  }
+  // Pente des pesées sur une fenêtre (régression sur les dates réelles), et dépense réelle déduite des repas saisis.
+  // Période hors statistiques : la pente ignore ses pesées et celles des 5 jours qui suivent ; la dépense réelle se
+  // calcule par blocs, jamais à travers la période. Tant que le bloc d'après compte moins de 14 jours de repas et
+  // 14 pesées, c'est la valeur du bloc d'avant qui sert (« référence avant vacances »).
   function rateInfo(d1x, span) {
     var m = state.model, d0 = d1x - span + 1;
-    var w = m.days.filter(function (d) { return d.weight !== null && d.day >= d0 && d.day <= d1x; });
+    var w = m.days.filter(function (d) { return d.weight !== null && d.day >= d0 && d.day <= d1x && !OFF.slopeSkip(d.day); });
     if (w.length < 5 || w[w.length - 1].day - w[0].day < 9) return null;
     var lr = linreg(w.map(function (d) { return [d.day, d.weight]; })), a = w[0].day, b = w[w.length - 1].day;
-    var out = { perDay: lr.slope, perWeek: lr.slope * 7, pct: lr.slope * 7 / lr.my * 100, n: w.length, from: a, to: b, mean: lr.my, fit: lr.my + lr.slope * (b - lr.mx), tdee: null, watch: null };
-    var food = m.days.filter(function (d) { return d.kcal !== null && d.day >= a && d.day <= b; });
-    if (food.length >= Math.max(7, (b - a + 1) * 0.6)) {
-      out.intake = avg(food, "kcal"); out.nFood = food.length;
-      out.tdee = out.intake - lr.slope * KCAL_PER_KG;
-      out.watch = avg(m.days.filter(function (d) { return d.burn !== null && d.day >= a && d.day <= b; }), "burn");
+    var out = { perDay: lr.slope, perWeek: lr.slope * 7, pct: lr.slope * 7 / lr.my * 100, n: w.length, from: a, to: b, mean: lr.my, fit: lr.my + lr.slope * (b - lr.mx), tdee: null, watch: null, td: null };
+    var cuts = OFF.cuts(d0, d1x), P = cuts.length ? cuts[cuts.length - 1] : null, t = null, kind = "window", extra = {};
+    if (!P) t = tdeeFrom(lr, a, b, w.length);
+    else {
+      var gapEnd = P.to + OFF.SLOPE_AFTER;
+      extra.period = P;
+      if (d1x > gapEnd) {
+        var aS = gapEnd + 1, inA = function (d) { return d.day >= aS && d.day <= d1x; };
+        var nF = m.days.filter(function (d) { return inA(d) && d.kcal !== null; }).length, nW = m.days.filter(function (d) { return inA(d) && d.weight !== null; }).length;
+        extra.after = { from: aS, nFood: nF, nWeigh: nW };
+        if (nF >= OFF.MIN_AFTER && nW >= OFF.MIN_AFTER) { t = tdeeOn(aS, d1x); kind = "after"; }
+      }
+      if (!t) {
+        // bloc d'avant : la même fenêtre, arrêtée la veille de la période (et après une éventuelle période plus ancienne)
+        var bE = P.from - 1, bS = bE - span + 1, prev = OFF.cuts(-Infinity, bE).filter(function (p) { return p !== P; }).pop();
+        if (prev && prev.to + OFF.SLOPE_AFTER >= bS) bS = prev.to + OFF.SLOPE_AFTER + 1;
+        t = bS <= bE ? tdeeOn(bS, bE) : null; kind = "ref";
+        var cur = m.days.filter(function (d) { return d.kcal !== null && d.day > P.to && d.day <= d1x; });
+        if (cur.length) extra.cur = { intake: avg(cur, "kcal"), n: cur.length, from: cur[0].day, to: cur[cur.length - 1].day };
+      }
+    }
+    if (t) {
+      out.intake = t.intake; out.nFood = t.nFood; out.tdee = t.tdee; out.watch = t.watch;
+      out.td = Object.assign(t, extra, { kind: kind });
     }
     return out;
   }
@@ -3516,7 +3746,8 @@ var BODY = (function () {
     var days = m.days.filter(inR), sessions = m.sessions.filter(inR), sets = m.sets.filter(inR);
     var done = sets.filter(function (s) { return s.done; });
     days.forEach(function (d) { var w = lastWeightBefore(m, d.day); d.ppk = d.prot !== null && w ? d.prot / w : null; d.fpk = d.fat !== null && w ? d.fat / w : null; });
-    return { d0: d0, d1: d1x, nDays: d1x - d0 + 1, days: days, sessions: sessions, sets: sets, done: done, weigh: days.filter(function (d) { return d.weight !== null; }), bounds: b };
+    return { d0: d0, d1: d1x, nDays: d1x - d0 + 1, days: days, sessions: sessions, sets: sets, done: done, weigh: days.filter(function (d) { return d.weight !== null; }), bounds: b,
+      offs: OFF.within(d0, d1x), offN: OFF.count(d0, d1x, "nutrition"), offW: OFF.count(d0, d1x, "poids"), offA: OFF.count(d0, d1x, "activite"), offAny: OFF.count(d0, d1x) };
   }
   function slice() {
     var m = state.model, b = bounds(m);
@@ -3563,15 +3794,16 @@ var BODY = (function () {
   /* ---------- Bilan : poids ---------- */
   function heroHTML(sl) {
     var m = state.model, C = state.cfg, R = sl.rate;
-    var allW = m.days.filter(function (d) { return d.weight !== null && d.day <= sl.d1; });
-    var lastW = allW.length ? allW[allW.length - 1] : null, f = "";
+    // dernière pesée affichée telle quelle, même pendant une période hors statistiques
+    var allW = m.days.filter(function (d) { return rv(d, "weight") !== null && d.day <= sl.d1; });
+    var lastW = allW.length ? allW[allW.length - 1] : null, f = "", lwv = lastW ? rv(lastW, "weight") : null;
     if (!lastW) return '<div class="hero"><div class="hero-l">Poids</div><div class="hero-v">–</div><p class="verdict">Aucune pesée enregistrée. Elle arrive avec l\'export Santé, ou par la saisie manuelle des Réglages.</p><div class="chart" id="c-weight"></div></div>';
     var item = function (b, t, sm) { return '<div><b>' + b + '</b>' + t + (sm ? '<small>' + sm + '</small>' : "") + '</div>'; };
     if (R) f += item(sfmt(R.perWeek, 2) + " kg", "par semaine", fmt(Math.abs(R.pct), 1) + " % du poids, sur " + R.n + " pesées");
-    if (m.start) f += item(sfmt(lastW.weight - m.start.weight, 2) + " kg", "depuis le départ", fmt(m.start.weight, 2) + " kg" + (m.start.day ? " le " + dShort(m.start.day) : ""));
+    if (m.start) f += item(sfmt(lwv - m.start.weight, 2) + " kg", "depuis le départ", fmt(m.start.weight, 2) + " kg" + (m.start.day ? " le " + dShort(m.start.day) : ""));
     if (sl.weigh.length >= 2 && sl.nDays < 400) f += item(sfmt(sl.weigh[sl.weigh.length - 1].weight - sl.weigh[0].weight, 2) + " kg", "sur la période", "entre la première et la dernière pesée");
     if (C.goal) {
-      var cur = R ? R.fit : lastW.weight, rem = C.goal - cur, eta = "";
+      var cur = R ? R.fit : lwv, rem = C.goal - cur, eta = "";
       if (Math.abs(rem) < 0.1) f += item("Atteint", "objectif de " + fmt(C.goal, 1) + " kg", "");
       else {
         if (R && Math.abs(R.perDay) > 0.003 && (rem < 0) === (R.perDay < 0)) {
@@ -3581,34 +3813,51 @@ var BODY = (function () {
         f += item(fmt(Math.abs(rem), 1) + " kg", "avant l'objectif de " + fmt(C.goal, 1) + " kg", eta);
       }
     }
+    // retour de vacances (7 jours) : écart de la dernière pesée et de la moyenne 7 jours avec la référence d'avant
+    var RI = returnInfo(sl.d1), Pin = OFF.at(sl.d1, "poids"), badge = RI ? "retour de vacances" : Pin ? OFF.short(Pin) + " · hors statistiques" : "";
+    if (RI) {
+      var trR = weightTrend(m).filter(function (p) { return p.day > RI.P.to && p.day <= sl.d1; }).pop(), lR = lastW.day > RI.P.to ? lwv : null;
+      f = item(lR === null ? "–" : sfmt(lR - RI.ref.v, 2) + " kg", "retour de vacances", "vs " + fmt(RI.ref.v, 2) + " kg avant (moyenne du " + dShort(RI.ref.from) + " au " + dShort(RI.ref.to) + ")" + (trR ? ", moyenne 7 j " + sfmt(trR.v - RI.ref.v, 2) + " kg" : ", moyenne 7 j dès 3 pesées")) + f;
+    }
     var v = verdict(R, C);
-    return '<div class="hero"><div class="hero-l">Poids, dernière pesée ' + dLong(lastW.day) + '</div>' +
-      '<div class="hero-v">' + fmt(lastW.weight, 2) + '<span class="u">kg</span></div>' +
+    return '<div class="hero"><div class="hero-l">Poids, dernière pesée ' + dLong(lastW.day) + (badge ? ' <span class="rbadge">' + esc(badge) + '</span>' : "") + '</div>' +
+      '<div class="hero-v">' + fmt(lwv, 2) + '<span class="u">kg</span></div>' +
       (v ? '<p class="verdict">' + esc(v.t) + '</p>' : sl.weigh.length ? '<p class="verdict">Pas encore assez de pesées pour calculer un rythme : il en faut au moins 5 sur 10 jours.</p>' : "") +
       (f ? '<div class="hero-facts">' + f + '</div>' : "") +
-      '<div class="legend" style="margin-bottom:6px">' + key("dot", "var(--muted)", "pesée") + key("line", "var(--d1)", "moyenne sur 7 jours") + '</div>' +
+      '<div class="legend" style="margin-bottom:6px">' + key("dot", "var(--muted)", "pesée") + key("line", "var(--d1)", "moyenne sur 7 jours") + (offBands(sl, ["poids"]).length ? key("rect", "var(--off-ink)", "hors statistiques") : "") + '</div>' +
       '<div class="chart" id="c-weight"></div></div>';
   }
   function drawWeight(sl) {
     var m = state.model, C = state.cfg, el = $("#c-weight"); if (!el) return;
     var trend = weightTrend(m).filter(function (p) { return p.day >= sl.d0 && p.day <= sl.d1; });
     var refs = [];
-    if (m.start) refs.push({ v: m.start.weight, label: "départ " + fmt(m.start.weight, 1), inDomain: false });
-    if (C.goal) refs.push({ v: C.goal, label: "objectif " + fmt(C.goal, 1), inDomain: false });
+    if (m.start) refs.push({ v: m.start.weight, label: "départ " + fmt(m.start.weight, 1), inDomain: false, keep: true });
+    if (C.goal) refs.push({ v: C.goal, label: "objectif " + fmt(C.goal, 1), inDomain: false, keep: true });
+    // référence avant vacances : visible pendant la période et les 7 jours qui suivent
+    var refP = OFF.list().filter(function (p) { return p.scope.poids && sl.d1 >= p.from && sl.d0 <= p.to + OFF.RETURN_DAYS; }).pop(), refV = refP ? refWeight(refP) : null;
+    if (refV) refs.push({ v: refV.v, label: "avant vacances " + fmt(refV.v, 1), short: "avant " + fmt(refV.v, 1), keep: true, auto: true, band: refP });
+    // pesées : toutes affichées, celles d'une période hors statistiques en gris
+    var wpts = sl.days.filter(function (d) { return rv(d, "weight") !== null; }).map(function (d) { var o = { day: d.day, v: rv(d, "weight") }; if (isOff(d, "weight")) o.color = OFFC; return o; });
     timeChart(el, {
       d0: sl.d0, d1: sl.d1, height: 230, zero: false, pad: 0.2, label: "Poids en kg",
       yFmt: function (v) { return fmt(v, v % 1 ? 1 : 0); },
       series: [
-        { type: "line", name: "pesée", color: "var(--muted)", points: sl.weigh.map(function (d) { return { day: d.day, v: d.weight }; }), dots: true, noLine: true, r: 3, dotOpacity: 0.6 },
+        { type: "line", name: "pesée", color: "var(--muted)", points: wpts, dots: true, noLine: true, r: 3, dotOpacity: 0.6 },
         { type: "line", name: "moyenne 7 j", color: "var(--d1)", points: trend, connect: true, width: 2.6, area: true, last: true, lastLabel: function (p) { return fmt(p.v, 1) + " kg"; } }
       ],
-      refs: refs, emptyText: "Aucune pesée sur cette période.",
+      refs: refs, off: offBands(sl, ["poids"]), emptyText: "Aucune pesée sur cette période.",
       tip: function (d) {
-        var rec = sl.days.filter(function (x) { return x.day === d; })[0], tr = trend.filter(function (x) { return x.day === d; })[0], rows = [];
-        if (rec && rec.weight !== null) rows.push({ value: fmt(rec.weight, 2) + " kg", label: "pesée", color: "var(--muted)" });
+        var rec = sl.days.filter(function (x) { return x.day === d; })[0], tr = trend.filter(function (x) { return x.day === d; })[0], rows = [], ex = [];
+        var wv = rec ? rv(rec, "weight") : null, offW = isOff(rec, "weight"), ri = offW ? null : returnInfo(d);
+        if (wv !== null) rows.push({ value: fmt(wv, 2) + " kg", label: "pesée", color: offW ? OFFC : "var(--muted)" });
         if (tr) rows.push({ value: fmt(tr.v, 2) + " kg", label: "moyenne 7 j", color: "var(--d1)" });
         if (!rows.length) rows.push({ value: "–", label: "pas de pesée ce jour" });
-        return { title: dLong(d), rows: rows, extra: m.start && rec && rec.weight !== null ? [sfmt(rec.weight - m.start.weight, 2) + " kg depuis le départ"] : [] };
+        if (m.start && wv !== null) ex.push(sfmt(wv - m.start.weight, 2) + " kg depuis le départ");
+        if (offW) ex.push(rec.off.label + " : hors statistiques");
+        else if (wv !== null && OFF.slopeSkip(d)) ex.push("Exclue de la pente : " + OFF.SLOPE_AFTER + " premiers jours après le retour");
+        if (ri && wv !== null) ex.push("Retour de vacances : " + sfmt(wv - ri.ref.v, 2) + " kg par rapport à avant (" + fmt(ri.ref.v, 2) + " kg)");
+        if (ri && tr) ex.push("Moyenne 7 j : " + sfmt(tr.v - ri.ref.v, 2) + " kg par rapport à avant");
+        return { title: dLong(d), rows: rows, extra: ex };
       }
     });
   }
@@ -3623,14 +3872,26 @@ var BODY = (function () {
     var max = Math.max.apply(null, ok.map(function (x) { return Math.abs(x.v); }).concat([ref || 0])) * 1.12 || 1;
     var H = 34, y0 = neg && pos ? H / 2 : neg ? 1 : H, sc = (neg && pos ? H / 2 - 1 : H - 2) / max;
     var bw = 100 / n, w = Math.max(0.8, bw * 0.6), bars = "";
+    // jours hors statistiques (x.off) : bande grisée derrière, et la cible ne s'y dessine pas
+    var offR = [];
+    vals.forEach(function (x, i) { if (!x.off) return; var o = offR[offR.length - 1]; if (o && o[1] === i - 1) o[1] = i; else offR.push([i, i]); });
+    var band = offR.map(function (o) { return '<rect class="mc-off" x="' + (o[0] * bw).toFixed(2) + '" y="0" width="' + ((o[1] - o[0] + 1) * bw).toFixed(2) + '" height="' + H + '"/>'; }).join("");
     vals.forEach(function (x, i) {
       if (x.v === null) return;
       var h = Math.max(0.9, Math.abs(x.v) * sc), y = x.v < 0 ? y0 : y0 - h;
       bars += '<rect x="' + (i * bw + (bw - w) / 2).toFixed(2) + '" y="' + y.toFixed(2) + '" width="' + w.toFixed(2) + '" height="' + h.toFixed(2) + '" rx="0.7" style="fill:' + x.c + '"/>';
     });
-    var line = function (v, cls) { var y = (v < 0 ? y0 + Math.abs(v) * sc : y0 - v * sc).toFixed(2); return '<line class="' + cls + '" x1="0" x2="100" y1="' + y + '" y2="' + y + '"/>'; };
-    return '<div class="mc" aria-hidden="true"><svg class="mc-svg" viewBox="0 0 100 ' + H + '" preserveAspectRatio="none"><g class="bars" data-y0="' + y0.toFixed(2) + '">' + bars + '</g>' +
-      (neg && pos ? line(0, "mzero") : "") + (ref ? line(ref, "mref-l") : "") + '</svg></div>';
+    var line = function (v, cls, cut) {
+      var y = (v < 0 ? y0 + Math.abs(v) * sc : y0 - v * sc).toFixed(2), segs = [[0, 100]];
+      if (cut) offR.forEach(function (o) {
+        var a = o[0] * bw, b = (o[1] + 1) * bw, nx = [];
+        segs.forEach(function (g) { if (b <= g[0] || a >= g[1]) nx.push(g); else { if (a > g[0]) nx.push([g[0], a]); if (b < g[1]) nx.push([b, g[1]]); } });
+        segs = nx;
+      });
+      return segs.map(function (g) { return '<line class="' + cls + '" x1="' + +g[0].toFixed(2) + '" x2="' + +g[1].toFixed(2) + '" y1="' + y + '" y2="' + y + '"/>'; }).join("");
+    };
+    return '<div class="mc" aria-hidden="true"><svg class="mc-svg" viewBox="0 0 100 ' + H + '" preserveAspectRatio="none">' + band + '<g class="bars" data-y0="' + y0.toFixed(2) + '">' + bars + '</g>' +
+      (neg && pos ? line(0, "mzero") : "") + (ref ? line(ref, "mref-l", true) : "") + '</svg></div>';
   }
   // séances par semaine : barres avec le nombre au-dessus et la semaine en dessous, objectif en pointillés
   function weekBars(wk, goal) {
@@ -3646,17 +3907,44 @@ var BODY = (function () {
     });
     return h + '</div>';
   }
-  function miniLine(vals, color) {
+  // offs (facultatif) : un booléen par jour, vrai pour un jour hors statistiques (valeur brute en gris, sur une bande)
+  function miniLine(vals, color, offs) {
     var pts = []; vals.forEach(function (v, i) { if (v !== null) pts.push([i, v]); });
     if (pts.length < 2) return '<div class="mc mc-empty" aria-hidden="true"></div>';
     var lo = Math.min.apply(null, pts.map(function (p) { return p[1]; })), hi = Math.max.apply(null, pts.map(function (p) { return p[1]; }));
     if (hi - lo < 1e-6) { lo -= 1; hi += 1; }
     var H = 34, n = Math.max(2, vals.length), X = function (i) { return i * 100 / (n - 1); }, Y = function (v) { return 3 + (hi - v) / (hi - lo) * (H - 6); };
+    if (offs && offs.some(Boolean)) return miniLineOff(pts, offs, color, H, n, X, Y);
     var xy = pts.map(function (p) { return [X(p[0]), Y(p[1])]; });
     var d = smoothPath(xy);
     return '<div class="mc" aria-hidden="true"><svg class="mc-svg" viewBox="0 0 100 ' + H + '" preserveAspectRatio="none">' +
       '<path class="marea" d="' + d + 'L' + xy[xy.length - 1][0].toFixed(1) + ',' + H + 'L' + xy[0][0].toFixed(1) + ',' + H + 'Z" style="fill:' + color + '"/>' +
       '<path class="mline" d="' + d + '" style="stroke:' + color + '"/></svg></div>';
+  }
+  // courbe coupée par les jours hors statistiques : bande grisée, segments bruts en gris, pas de trait à travers la bande
+  function miniLineOff(pts, offs, color, H, n, X, Y) {
+    var isO = function (i) { return !!offs[i]; }, st = 100 / (n - 1), band = "", runs = [], run = [], prevI = null, out = "";
+    offs.forEach(function (o, i) {
+      if (!o || isO(i - 1)) return;
+      var j = i; while (isO(j + 1)) j++;
+      var a = Math.max(0, X(i) - st / 2), b = Math.min(100, X(j) + st / 2);
+      band += '<rect class="mc-off" x="' + a.toFixed(2) + '" y="0" width="' + (b - a).toFixed(2) + '" height="' + H + '"/>';
+    });
+    pts.forEach(function (p) {
+      var o = isO(p[0]), brk = false;
+      if (run.length) { if (isO(run[0][0]) !== o) brk = true; else for (var k = prevI + 1; k < p[0]; k++) if (isO(k) !== o) { brk = true; break; } }
+      if (brk) { runs.push(run); run = []; }
+      run.push(p); prevI = p[0];
+    });
+    if (run.length) runs.push(run);
+    runs.forEach(function (r) {
+      var xy = r.map(function (p) { return [X(p[0]), Y(p[1])]; }), o = isO(r[0][0]), col = o ? OFFC : color;
+      if (xy.length < 2) { out += '<line class="mline" x1="' + (xy[0][0] - 0.6).toFixed(1) + '" x2="' + (xy[0][0] + 0.6).toFixed(1) + '" y1="' + xy[0][1].toFixed(1) + '" y2="' + xy[0][1].toFixed(1) + '" style="stroke:' + col + '"/>'; return; }
+      var d = smoothPath(xy);
+      if (!o) out += '<path class="marea" d="' + d + 'L' + xy[xy.length - 1][0].toFixed(1) + ',' + H + 'L' + xy[0][0].toFixed(1) + ',' + H + 'Z" style="fill:' + color + '"/>';
+      out += '<path class="mline" d="' + d + '" style="stroke:' + col + '"/>';
+    });
+    return '<div class="mc" aria-hidden="true"><svg class="mc-svg" viewBox="0 0 100 ' + H + '" preserveAspectRatio="none">' + band + out + '</svg></div>';
   }
   function hrTrend(list) {
     if (list.length < 7) return null;
@@ -3665,7 +3953,12 @@ var BODY = (function () {
   }
   function labelHTML(sl) {
     var m = state.model, C = state.cfg, days = sl.days, food = days.filter(function (d) { return d.kcal !== null; });
-    var P = sl.prev && sl.prev.days.filter(function (d) { return d.kcal !== null; }).length >= 3 ? sl.prev : null;
+    // comparaison avec la période d'avant ; s'il y a des jours hors statistiques d'un côté ou de l'autre, il faut au moins 4 jours valides de chaque côté
+    var nPrev = sl.prev ? sl.prev.days.filter(function (d) { return d.kcal !== null; }).length : 0, offInv = !!(sl.offAny || (sl.prev && sl.prev.offAny));
+    var Pses = sl.prev && nPrev >= 3 ? sl.prev : null, P = Pses && (!offInv || (nPrev >= 4 && food.length >= 4)) ? Pses : null, offT = offBands(sl, ["nutrition", "activite"]);
+    var offIn = function (d, scopes) { return scopes.some(function (sc) { return !!OFF.at(d, sc); }); };
+    // jour hors statistiques : valeur brute en gris sur une bande grisée, sans couleur d'objectif
+    var withOff = function (k, scopes, fn) { return function (r, d) { return offIn(d, scopes) ? { v: r ? rv(r, k) : null, c: OFFC, off: true } : fn(r, d); }; };
     var sh = macroShares(days), lw = lastWeightBefore(m, sl.d1), R = sl.rate;
     var kA = avg(days, "kcal"), pA = avg(days, "prot"), cA = avg(days, "carb"), fA = avg(days, "fat"), fiA = avg(days, "fiber"), bA = avg(days, "burn"), sA = avg(days, "steps");
     var bals = days.filter(function (d) { return d.balance !== null; }), pb = P ? P.days.filter(function (d) { return d.balance !== null; }) : [], balA = avg(bals, "balance"), cum = sum(bals, "balance");
@@ -3682,7 +3975,7 @@ var BODY = (function () {
     };
     // valeurs jour par jour sur la période
     var byDay = {}; days.forEach(function (d) { byDay[d.day] = d; });
-    var series = function (fn) { var out = []; for (var d = sl.d0; d <= sl.d1; d++) out.push(fn(byDay[d] || null)); return out; };
+    var series = function (fn) { var out = []; for (var d = sl.d0; d <= sl.d1; d++) out.push(fn(byDay[d] || null, d)); return out; };
     var phase = C.phase, balBetter = phase === "seche" ? "down" : phase === "masse" ? "up" : "target";
     var tile = function (cls, label, dot, val, unit, chipH, sub, chart) {
       return '<div class="at ' + cls + '"><div class="at-h"><span class="at-l">' + (dot ? '<i style="background:' + dot + '"></i>' : "") + label + '</span>' + chipH + '</div>' +
@@ -3692,10 +3985,10 @@ var BODY = (function () {
     var tiles = [];
     // énergie : barres bleues sous la cible, orange au-dessus, grises à ±5 %
     tiles.push(tile("t-kcal", "Énergie", "var(--d1)", kA === null ? "–" : fmt(kA), "kcal", chip(dl("kcal"), "target", 0, 15, C.kcal), pct(kA, C.kcal),
-      miniBars(series(function (r) { var v = r ? r.kcal : null, q = v === null ? 0 : (v - C.kcal) / C.kcal; return { v: v, c: Math.abs(q) < 0.05 ? "var(--d5)" : q < 0 ? "var(--d1)" : "var(--d2)" }; }), C.kcal)));
+      miniBars(series(withOff("kcal", ["nutrition"], function (r) { var v = r ? r.kcal : null, q = v === null ? 0 : (v - C.kcal) / C.kcal; return { v: v, c: Math.abs(q) < 0.05 ? "var(--d5)" : q < 0 ? "var(--d1)" : "var(--d2)" }; })), C.kcal)));
     // protéines : vertes les jours où la cible est atteinte
     tiles.push(tile("t-prot", "Protéines", "var(--d2)", pA === null ? "–" : fmt(pA), "g", chip(dl("prot"), "up", 0, 2), (pA !== null && lw ? fmt(pA / lw, 1) + " g/kg · " : "") + pct(pA, C.prot),
-      miniBars(series(function (r) { var v = r ? r.prot : null; return { v: v, c: v !== null && v >= C.prot ? "var(--d3)" : "var(--d2)" }; }), C.prot)));
+      miniBars(series(withOff("prot", ["nutrition"], function (r) { var v = r ? r.prot : null; return { v: v, c: v !== null && v >= C.prot ? "var(--d3)" : "var(--d2)" }; })), C.prot)));
     // répartition des macros en anneau
     if (sh && cA !== null && fA !== null && pA !== null) {
       var seg = function (share, start, color) { var len = Math.max(0, share * 100 - 1.6); return '<circle cx="18" cy="18" r="15.9155" style="stroke:' + color + '" stroke-dasharray="' + len.toFixed(2) + ' ' + (100 - len).toFixed(2) + '" stroke-dashoffset="' + (25 - start * 100 - 0.8).toFixed(2) + '"/>'; };
@@ -3707,16 +4000,16 @@ var BODY = (function () {
     // fibres
     var nFib = count(days, "fiber");
     tiles.push(tile("t-fib", "Fibres", "var(--d4)", fiA === null ? "–" : fmt(fiA, 1), "g", chip(dl("fiber"), "up", 1, 0.5), "repère " + fmt(C.fiber) + " g" + (nFib < food.length ? " · " + nFib + " j. renseignés" : ""),
-      miniBars(series(function (r) { return { v: r ? r.fiber : null, c: "var(--d4)" }; }), C.fiber)));
+      miniBars(series(withOff("fiber", ["nutrition"], function (r) { return { v: r ? r.fiber : null, c: "var(--d4)" }; })), C.fiber)));
     // dépense : courbe de la montre, et la dépense réelle estimée d'après les pesées
-    tiles.push(tile("t-burn", "Dépense", "var(--d5)", bA === null ? "–" : fmt(bA), "kcal", chip(dl("burn"), "up", 0, 20), R && R.tdee ? "réelle estimée ≈ " + fmt(Math.round(R.tdee / 10) * 10) + " kcal" : "mesurée par la montre",
-      miniLine(series(function (r) { return r ? r.burn : null; }), "var(--d5)")));
+    tiles.push(tile("t-burn", "Dépense", "var(--d5)", bA === null ? "–" : fmt(bA), "kcal", chip(dl("burn"), "up", 0, 20), R && R.tdee ? (R.td && R.td.kind === "ref" ? "réelle ≈ " + fmt(Math.round(R.tdee / 10) * 10) + " kcal, réf. avant vacances" : "réelle estimée ≈ " + fmt(Math.round(R.tdee / 10) * 10) + " kcal") : "mesurée par la montre",
+      miniLine(series(function (r, d) { return r ? (offIn(d, ["activite"]) ? rv(r, "burn") : r.burn) : null; }), "var(--d5)", series(function (r, d) { return offIn(d, ["activite"]); }))));
     // bilan : déficit en bleu, surplus en orange
     tiles.push(tile("t-bal", "Bilan", balA !== null && balA > 0 ? "var(--d2)" : "var(--d1)", balA === null ? "–" : sfmt(balA), "kcal", chip(dl("balance", bals, pb), balBetter, 0, 20, 0), balA === null ? "" : "cumul " + sfmt(cum) + " ≈ " + fmt(Math.abs(cum) / KCAL_PER_KG, 2) + " kg",
-      miniBars(series(function (r) { var v = r ? r.balance : null; return { v: v, c: v !== null && v > 0 ? "var(--d2)" : "var(--d1)" }; }), 0)));
+      miniBars(series(withOff("balance", ["nutrition", "activite"], function (r) { var v = r ? r.balance : null; return { v: v, c: v !== null && v > 0 ? "var(--d2)" : "var(--d1)" }; })), 0)));
     // pas
     tiles.splice(4, 0, tile("t-steps", "Pas", "var(--d3)", sA === null ? "–" : fmt(sA), "", chip(dl("steps"), "up", 0, 150), C.steps ? fmt(sA / C.steps * 100) + " % de l'objectif" : "par jour",
-      miniBars(series(function (r) { return { v: r ? r.steps : null, c: "var(--d3)" }; }), C.steps || 0)));
+      miniBars(series(withOff("steps", ["activite"], function (r) { return { v: r ? r.steps : null, c: "var(--d3)" }; })), C.steps || 0)));
     // sommeil : barres violettes, plus pâles sous l'objectif, orange sous 6 h
     var slp = days.filter(function (d) { return d.sleep !== null; }), slA = avg(slp, "sleep");
     if (slp.length) {
@@ -3739,12 +4032,14 @@ var BODY = (function () {
       var nS = sl.sessions.filter(function (s) { return s.day >= w && s.day < w + 7; }).length;
       wk.push({ w: w, n: nS, part: Math.min(w + 6, sl.d1) - Math.max(w, sl.d0) < 6 });
     }
-    tiles.push(tile("t-ses at-wide", "Séances", "var(--acc)", fmt(sl.sessions.length), "", P ? chip({ d: sl.sessions.length - P.sessions.length }, "up", 0, 0) : "", fmt(perW, 1) + " par semaine · objectif " + fmt(C.sessions) + " par semaine", weekBars(wk, C.sessions)));
+    tiles.push(tile("t-ses at-wide", "Séances", "var(--acc)", fmt(sl.sessions.length), "", Pses ? chip({ d: sl.sessions.length - Pses.sessions.length }, "up", 0, 0) : "", fmt(perW, 1) + " par semaine · objectif " + fmt(C.sessions) + " par semaine", weekBars(wk, C.sessions)));
     var h = '<div class="label avg" role="group" aria-label="Valeurs moyennes par jour"><div class="label-t">Valeurs moyennes par jour</div>' +
-      '<div class="label-s">' + periodName(sl).replace(/^d/, "D") + ", " + food.length + " " + plural(food.length, "jour") + " de repas " + plural(food.length, "saisi") + '</div>' +
+      '<div class="label-s">' + periodName(sl).replace(/^d/, "D") + ", " + food.length + " " + plural(food.length, "jour") + " de repas " + plural(food.length, "saisi") + (sl.offAny ? " · " + sl.offAny + " j. hors statistiques" : "") + '</div>' +
       '<div class="avg-grid">' + tiles.join("") + '</div>' +
       '<div class="label-foot">Objectifs : ' + fmt(C.kcal) + " kcal, " + fmt(C.prot) + " g de protéines, " + fmt(C.fiber) + " g de fibres" + (C.steps ? ", " + fmt(C.steps) + " pas" : "") + (slp.length ? ", " + hm(C.sleep) + " de sommeil" : "") + " et " + fmt(C.sessions) + " " + plural(C.sessions, "séance") + " par semaine. Pointillés : la cible." +
-      (P ? " Flèches : écart avec les " + sl.nDays + " jours précédents, en vert quand ça va dans le bon sens." : "") + '</div></div>';
+      (Pses ? " Flèches : écart avec les " + sl.nDays + " jours précédents, en vert quand ça va dans le bon sens." : "") +
+      (Pses && !P ? " Repas et activité non comparés : moins de 4 jours valides d'un côté." : "") +
+      (offT.length ? " Zone grisée : " + offT.map(function (p) { return p.label; }).join(", ") + ", hors statistiques." : "") + '</div></div>';
     return h;
   }
 
@@ -3757,10 +4052,10 @@ var BODY = (function () {
     for (var i = withP.length - 1; i >= 0 && withP[i].prot >= C.prot; i--) streak++;
     var r = function (name, a, b, extra) { var p = b ? Math.min(100, a / b * 100) : 0; return '<div class="adh-r"><span>' + name + (extra ? ' <span class="muted">' + extra + '</span>' : "") + '</span><b>' + a + " / " + b + '</b><div class="adh-t" aria-hidden="true"><span style="width:' + p.toFixed(1) + '%"></span></div></div>'; };
     return '<div class="adh">' +
-      r("Jours de repas saisis", food.length, sl.nDays) +
+      r("Jours de repas saisis", food.length, sl.nDays - (sl.offN || 0)) +
       r("Jours à " + fmt(C.prot) + " g de protéines ou plus", okP, withP.length, streak > 1 ? "série en cours : " + streak + " jours" : "") +
       r("Jours à ±10 % de " + fmt(C.kcal) + " kcal", near, food.length) +
-      r("Pesées", sl.weigh.length, sl.nDays) +
+      r("Pesées", sl.weigh.length, sl.nDays - (sl.offW || 0)) +
       (function () { var ws = days.filter(function (d) { return d.sleep !== null; }); return ws.length ? r("Nuits à " + hm(C.sleep) + " de sommeil ou plus", ws.filter(function (d) { return d.sleep >= C.sleep; }).length, ws.length) : ""; })() +
       r("Séances", sl.sessions.length, goalS, "objectif " + fmt(C.sessions) + " par semaine") + '</div>';
   }
@@ -3770,14 +4065,26 @@ var BODY = (function () {
     var m = state.model, C = state.cfg, H = state.history, R = sl.rate, out = [], days = sl.days;
     var r10 = function (v) { return Math.round(v / 10) * 10; };
     var today = SR.day(new Date());
-    if (!state.off && today - sl.bounds.max > 8) out.push({ s: "warn", k: "Données", t: "les dernières datent du " + dFull(sl.bounds.max) + ". Importe un export Santé et une sauvegarde GymBook récents." });
+    if (!state.off && today - sl.bounds.max - OFF.count(sl.bounds.max + 1, today) > 8) out.push({ s: "warn", k: "Données", t: "les dernières datent du " + dFull(sl.bounds.max) + ". Importe un export Santé et une sauvegarde GymBook récents." });
     if (!m.sessions.length) out.push({ s: "warn", k: "Séances", t: "aucune enregistrée sur cette page. Fais une sauvegarde dans GymBook et importe le fichier .database." });
+    // périodes hors statistiques de la tranche, et retour de vacances
+    (sl.offs || []).forEach(function (p) {
+      out.push({ s: "info", k: "Hors statistiques", t: p.label + ", du " + dShort(p.from) + " au " + dShort(p.to) + " : " + OFF.scopeText(p) + " restent affichés mais ne comptent dans aucune moyenne, aucun total ni aucun objectif" + (p.scope.poids ? " ; les pesées des " + OFF.SLOPE_AFTER + " jours suivants sont aussi exclues de la pente" : "") + ". Les séances comptent normalement." });
+    });
+    var RI = returnInfo(sl.d1);
+    if (RI) {
+      var lastR = sl.days.filter(function (d) { return d.weight !== null && d.day > RI.P.to; }).pop(), trR = weightTrend(m).filter(function (p) { return p.day > RI.P.to && p.day <= sl.d1; }).pop();
+      out.push({ s: "info", k: "Retour de vacances", t: "référence avant vacances " + fmt(RI.ref.v, 2) + " kg, moyenne des " + RI.ref.n + " " + plural(RI.ref.n, "pesée") + " du " + dShort(RI.ref.from) + " au " + dShort(RI.ref.to) + ". " + (lastR ? "Dernière pesée : " + sfmt(lastR.weight - RI.ref.v, 2) + " kg" : "Pas encore de pesée depuis le retour") + (trR ? ", moyenne 7 jours : " + sfmt(trR.v - RI.ref.v, 2) + " kg" : "") + ". Juste après le retour, une hausse vient surtout de l'eau et du glycogène : ces pesées ne comptent pas dans la pente pendant " + OFF.SLOPE_AFTER + " jours." });
+    }
+    var TD = R ? R.td : null;
     if (R && R.tdee && R.watch) {
       var gap = (R.watch - R.tdee) / R.tdee * 100;
-      out.push({ s: Math.abs(gap) > 15 ? "warn" : "info", k: "Dépense", t: "la montre annonce " + fmt(r10(R.watch)) + " kcal par jour. Les repas saisis et la pente des pesées donnent environ " + fmt(r10(R.tdee)) + " kcal, soit " + (Math.abs(gap) < 3 ? "à peu près la même chose" : fmt(Math.abs(gap)) + " % de " + (gap > 0 ? "moins" : "plus")) + ". Calcul sur " + R.nFood + " jours de repas et " + R.n + " pesées, du " + dShort(R.from) + " au " + dShort(R.to) + "." });
+      out.push({ s: Math.abs(gap) > 15 ? "warn" : "info", k: "Dépense", t: "la montre annonce " + fmt(r10(R.watch)) + " kcal par jour. Les repas saisis et la pente des pesées donnent environ " + fmt(r10(R.tdee)) + " kcal, soit " + (Math.abs(gap) < 3 ? "à peu près la même chose" : fmt(Math.abs(gap)) + " % de " + (gap > 0 ? "moins" : "plus")) + ". Calcul sur " + TD.nFood + " jours de repas et " + TD.n + " pesées, du " + dShort(TD.from) + " au " + dShort(TD.to) + "." +
+        (TD.kind === "ref" ? " C'est la valeur d'avant « " + TD.period.label + " » : le bloc d'après n'a pas encore " + OFF.MIN_AFTER + " jours de repas et " + OFF.MIN_AFTER + " pesées." : TD.kind === "after" ? " Calcul sur le bloc d'après « " + TD.period.label + " », sans traverser la période." : "") });
       if (C.phase !== "maintien") {
-        var want = R.tdee + (C.phase === "seche" ? -1 : 1) * C.rate / 100 * R.mean * KCAL_PER_KG / 7;
-        out.push({ s: "info", k: "Apport", t: "pour " + (C.phase === "seche" ? "perdre" : "prendre") + " " + fmt(C.rate, 1) + " % du poids par semaine avec cette dépense, il faut environ " + fmt(r10(want)) + " kcal par jour. L'objectif enregistré est de " + fmt(C.kcal) + " kcal." });
+        var want = R.tdee + (C.phase === "seche" ? -1 : 1) * C.rate / 100 * TD.mean * KCAL_PER_KG / 7;
+        out.push({ s: "info", k: "Apport", t: "pour " + (C.phase === "seche" ? "perdre" : "prendre") + " " + fmt(C.rate, 1) + " % du poids par semaine avec cette dépense, il faut environ " + fmt(r10(want)) + " kcal par jour. L'objectif enregistré est de " + fmt(C.kcal) + " kcal." +
+          (TD.kind === "ref" && TD.cur ? " Depuis le retour, " + fmt(TD.cur.intake) + " kcal par jour en moyenne sur " + TD.cur.n + " " + plural(TD.cur.n, "jour") + ", soit " + (TD.cur.intake > R.tdee ? "un surplus" : "un déficit") + " d'environ " + fmt(Math.abs(r10(TD.cur.intake - R.tdee))) + " kcal par jour avec la dépense de référence." : "") });
       }
     }
     var withP = days.filter(function (d) { return d.prot !== null; });
@@ -4111,7 +4418,7 @@ var BODY = (function () {
     el.innerHTML = '<div class="hero-grid">' + heroHTML(sl) + labelHTML(sl) + '</div>' +
       '<div class="grid-ov">' +
       card(null, "Constats", periodName(sl).replace(/^d/, "D"), "", '<ul class="facts">' + (fs || '<li>' + ICON.info + '<div>Pas assez de données sur la période.</div></li>') + '</ul>') +
-      card(null, "Régularité", "Sur les " + sl.nDays + " jours de la période", "", adherenceHTML(sl)) + '</div>' +
+      card(null, "Régularité", "Sur les " + sl.nDays + " jours de la période" + (sl.offAny ? ", sans les " + sl.offAny + " " + plural(sl.offAny, "jour") + " hors statistiques pour les repas et les pesées" : ""), "", adherenceHTML(sl)) + '</div>' +
       (state.off ? "" : nextMini()) +
       card(null, "Jour par jour", "Touche un jour pour voir son détail", "", calendarHTML(sl)) +
       (last ? card(null, "Dernière séance de la période", "", '<button type="button" class="linkbtn" data-go="seances">Toutes les séances</button>', '<div class="sessions">' + sessionHTML(last, true) + '</div>') : "");
@@ -4127,12 +4434,21 @@ var BODY = (function () {
     writeDoc("suivi/meta", Object.assign({}, store.meta, { exclude: list })).then(function () { if (backend.kind === "local") scheduleRebuild(); }, writeError);
   }
   function journalCard(sl) {
+    var m = state.model;
     var rows = sl.days.slice().reverse().map(function (d) {
+      // pesée : au retour de vacances, écart avec la référence d'avant
+      var wv = rv(d, "weight"), ri = wv !== null && !d.off ? returnInfo(d.day) : null;
+      var wCell = wv !== null ? fmt(wv, 2) + (ri ? ' <small class="rvd" title="écart avec la référence avant vacances (' + fmt(ri.ref.v, 2) + ' kg)">' + sfmt(wv - ri.ref.v, 2) + '</small>' : "") : '<span class="dim">–</span>';
+      if (d.off) {
+        var pr = rv(d, "prot"), lw = lastWeightBefore(m, d.day);
+        return '<tr class="off vac"><td>' + dDow(d.day) + '</td><td>' + fmt(rv(d, "kcal")) + '</td><td>' + fmt(pr, 1) + '</td><td class="dim">' + fmt(pr !== null && lw ? pr / lw : null, 2) + '</td><td>' + fmt(rv(d, "carb"), 1) + '</td><td>' + fmt(rv(d, "fat"), 1) + '</td><td>' + fmt(rv(d, "fiber"), 1) + '</td><td>' + wCell + '</td><td>' + fmt(rv(d, "burn")) + '</td><td>' + sfmt(rv(d, "balance")) + '</td><td>' + fmt(rv(d, "steps")) + '</td><td><span class="tag ok" title="' + esc(d.off.label) + ' : hors statistiques">' + esc(OFF.short(d.off)) + '</span></td></tr>';
+      }
       var act = d.excluded ? '<button type="button" class="linkbtn" data-exc="' + d.day + '">rétablir</button>' : d.kcal !== null ? '<button type="button" class="linkbtn" data-exc="' + d.day + '">exclure</button>' : "";
       var k = d.excluded ? '<span class="dim">exclu' + (d.rawKcal !== null ? " (" + fmt(d.rawKcal) + ")" : "") + '</span>' : d.suspect ? '<span class="pill"><i class="warn"></i>' + fmt(d.kcal) + '</span>' : fmt(d.kcal);
-      return '<tr' + (d.excluded ? ' class="off"' : "") + '><td>' + dDow(d.day) + '</td><td>' + k + '</td><td>' + fmt(d.prot, 1) + '</td><td class="dim">' + fmt(d.ppk, 2) + '</td><td>' + fmt(d.carb, 1) + '</td><td>' + fmt(d.fat, 1) + '</td><td>' + fmt(d.fiber, 1) + '</td><td>' + (d.weight !== null ? fmt(d.weight, 2) : '<span class="dim">–</span>') + '</td><td>' + fmt(d.burn) + '</td><td>' + sfmt(d.balance) + '</td><td>' + fmt(d.steps) + '</td><td>' + act + '</td></tr>';
+      return '<tr' + (d.excluded ? ' class="off"' : "") + '><td>' + dDow(d.day) + '</td><td>' + k + '</td><td>' + fmt(d.prot, 1) + '</td><td class="dim">' + fmt(d.ppk, 2) + '</td><td>' + fmt(d.carb, 1) + '</td><td>' + fmt(d.fat, 1) + '</td><td>' + fmt(d.fiber, 1) + '</td><td>' + wCell + '</td><td>' + fmt(d.burn) + '</td><td>' + sfmt(d.balance) + '</td><td>' + fmt(d.steps) + '</td><td>' + act + '</td></tr>';
     }).join("");
-    return card("journal", "Journal", "Une ligne par jour, le plus récent en premier. « Exclure » retire les repas d'un jour des moyennes quand la saisie était incomplète ; la pesée et les pas restent comptés. Point orange : moins de 55 % de l'objectif de calories.", "",
+    var offs = offBands(sl, ["nutrition", "poids", "activite"]);
+    return card("journal", "Journal", "Une ligne par jour, le plus récent en premier. « Exclure » retire les repas d'un jour des moyennes quand la saisie était incomplète ; la pesée et les pas restent comptés. Point orange : moins de 55 % de l'objectif de calories." + (offs.length ? " Lignes grisées : " + offs.map(function (p) { return p.label; }).join(", ") + ", valeurs brutes hors statistiques." : ""), "",
       '<div class="tscroll"><table class="tbl"><thead><tr><th>Jour</th><th>Kcal</th><th>Prot. (g)</th><th>g/kg</th><th>Gluc. (g)</th><th>Lip. (g)</th><th>Fibres (g)</th><th>Poids (kg)</th><th>Dépense</th><th>Bilan</th><th>Pas</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>');
   }
   function nutritionExtras(sl) {
@@ -4145,13 +4461,25 @@ var BODY = (function () {
       var k = avg(a, "kcal"), p = avg(a, "prot");
       return '<div class="wd-r"><span>' + names[i] + '</span><div class="wd-t" aria-hidden="true">' + (k !== null ? '<span style="width:' + (k / maxK * 100).toFixed(1) + '%"></span>' : "") + '<em style="left:' + (C.kcal / maxK * 100).toFixed(1) + '%"></em></div><span class="wd-v">' + (k === null ? "–" : '<b>' + fmt(k) + '</b> kcal, ' + fmt(p) + ' g') + '</span></div>';
     }).join("") + '</div><p class="note">Moyenne des jours saisis pour chaque jour de la semaine, calories puis protéines. Trait pointillé : objectif de ' + fmt(C.kcal) + ' kcal.</p>';
-    var r10 = function (v) { return Math.round(v / 10) * 10; }, td;
-    if (R && R.tdee) {
-      var want = R.tdee + (C.phase === "seche" ? -1 : C.phase === "masse" ? 1 : 0) * C.rate / 100 * R.mean * KCAL_PER_KG / 7;
-      td = '<dl class="kv"><div><dt>Apport moyen saisi</dt><dd>' + fmt(R.intake) + ' kcal par jour</dd></div><div><dt>Pente des pesées</dt><dd>' + sfmt(R.perWeek, 2) + ' kg par semaine</dd></div>' +
-        '<div><dt>Dépense réelle estimée</dt><dd><b>' + fmt(r10(R.tdee)) + ' kcal par jour</b></dd></div><div><dt>Dépense selon la montre</dt><dd>' + (R.watch ? fmt(r10(R.watch)) + " kcal par jour" : "–") + '</dd></div>' +
-        '<div><dt>' + (C.phase === "maintien" ? "Apport pour rester stable" : "Apport pour " + (C.phase === "seche" ? "−" : "+") + fmt(C.rate, 1) + " % par semaine") + '</dt><dd>' + fmt(r10(want)) + ' kcal par jour</dd></div></dl>' +
-        '<p class="note">Dépense réelle = apport moyen − pente des pesées × 7 700 kcal par kg. Calcul du ' + dShort(R.from) + " au " + dShort(R.to) + ", sur " + R.nFood + " jours de repas et " + R.n + " pesées. C'est une estimation : elle suppose une saisie complète des repas, et la perte d'eau des premiers jours d'une sèche la tire vers le haut.</p>";
+    var r10 = function (v) { return Math.round(v / 10) * 10; }, td, TD = R ? R.td : null;
+    var wantOf = function (t) { return t.tdee + (C.phase === "seche" ? -1 : C.phase === "masse" ? 1 : 0) * C.rate / 100 * t.mean * KCAL_PER_KG / 7; };
+    var wantLbl = C.phase === "maintien" ? "Apport pour rester stable" : "Apport pour " + (C.phase === "seche" ? "−" : "+") + fmt(C.rate, 1) + " % par semaine";
+    if (R && R.tdee && TD.kind !== "ref") {
+      var want = wantOf(TD);
+      td = '<dl class="kv"><div><dt>Apport moyen saisi</dt><dd>' + fmt(TD.intake) + ' kcal par jour</dd></div><div><dt>Pente des pesées</dt><dd>' + sfmt(TD.perWeek, 2) + ' kg par semaine</dd></div>' +
+        '<div><dt>Dépense réelle estimée</dt><dd><b>' + fmt(r10(TD.tdee)) + ' kcal par jour</b></dd></div><div><dt>Dépense selon la montre</dt><dd>' + (TD.watch ? fmt(r10(TD.watch)) + " kcal par jour" : "–") + '</dd></div>' +
+        '<div><dt>' + wantLbl + '</dt><dd>' + fmt(r10(want)) + ' kcal par jour</dd></div></dl>' +
+        '<p class="note">Dépense réelle = apport moyen − pente des pesées × 7 700 kcal par kg. Calcul du ' + dShort(TD.from) + " au " + dShort(TD.to) + ", sur " + TD.nFood + " jours de repas et " + TD.n + " pesées. C'est une estimation : elle suppose une saisie complète des repas, et la perte d'eau des premiers jours d'une sèche la tire vers le haut." +
+        (TD.kind === "after" ? " Bloc d'après « " + esc(TD.period.label) + " », depuis le " + dShort(TD.after.from) + " : le calcul ne traverse jamais la période." : "") + "</p>";
+    } else if (R && R.tdee) {
+      // bloc d'après encore trop court : la valeur du bloc d'avant sert de référence, et le déficit se calcule avec elle
+      var cur = TD.cur, def = cur ? cur.intake - TD.tdee : null, af = TD.after;
+      td = '<dl class="kv"><div><dt>Dépense réelle estimée</dt><dd><b>' + fmt(r10(TD.tdee)) + ' kcal par jour</b> <span class="rbadge">référence avant vacances</span></dd></div>' +
+        '<div><dt>Apport moyen depuis le retour</dt><dd>' + (cur ? fmt(cur.intake) + " kcal par jour (" + cur.n + " " + plural(cur.n, "jour") + ")" : "–") + '</dd></div>' +
+        '<div><dt>' + (def !== null && def > 0 ? "Surplus" : "Déficit") + ' avec la référence</dt><dd>' + (def === null ? "–" : sfmt(r10(def)) + " kcal par jour") + '</dd></div>' +
+        '<div><dt>Dépense selon la montre</dt><dd>' + (TD.watch ? fmt(r10(TD.watch)) + " kcal par jour" : "–") + '</dd></div>' +
+        '<div><dt>' + wantLbl + '</dt><dd>' + fmt(r10(wantOf(TD))) + ' kcal par jour</dd></div></dl>' +
+        '<p class="note">Valeur du bloc d\'avant « ' + esc(TD.period.label) + ' » : du ' + dShort(TD.from) + " au " + dShort(TD.to) + ", sur " + TD.nFood + " jours de repas et " + TD.n + " pesées (pente " + sfmt(TD.perWeek, 2) + " kg par semaine). Le calcul ne traverse jamais la période : il reprendra sur le bloc qui commence le " + dShort(TD.period.to + OFF.SLOPE_AFTER + 1) + " (5 jours après le retour, le temps que l'eau se stabilise), dès qu'il comptera " + OFF.MIN_AFTER + " jours de repas et " + OFF.MIN_AFTER + " pesées" + (af ? " (pour l'instant " + af.nFood + " et " + af.nWeigh + ")" : "") + ".</p>";
     } else td = '<p class="note" style="margin:0">Il faut au moins 5 pesées étalées sur 10 jours, et des repas saisis sur 60 % de ces jours, pour estimer la dépense à partir du poids.</p>';
     g.insertAdjacentHTML("afterend", '<div class="grid2">' + card(null, "Selon le jour de la semaine", periodName(sl).replace(/^d/, "D"), "", wd) + card(null, "Dépense réelle", "Ce que le poids dit de ta dépense, à comparer à la montre", "", td) + '</div>');
     var old = el.lastElementChild;
@@ -4246,42 +4574,56 @@ var BODY = (function () {
     var days = m.days.filter(inW), ses = m.sessions.filter(inW), food = days.filter(function (d) { return d.kcal !== null; });
     var prevW = isAll ? null : avg(m.days.filter(function (x) { return x.day >= w - 7 && x.day < w; }), "weight"), wA = avg(days, "weight"), lw = lastWeightBefore(m, b - 1);
     var bals = days.filter(function (d) { return d.balance !== null; }), R = rateInfo(Math.min(b - 1, bounds(m).max), isAll ? Math.max(nd, 7) : 28);
+    // période qui a retiré des pesées de la pente (la période et les 5 jours qui suivent, dans la fenêtre de calcul)
+    var rEnd = Math.min(b - 1, bounds(m).max), rSpan = isAll ? Math.max(nd, 7) : 28, rSkip = OFF.list().filter(function (p) { return p.scope.poids && p.from <= rEnd && p.to + OFF.SLOPE_AFTER >= rEnd - rSpan + 1; }).pop();
+    // semaine partielle : moins de 4 jours valides (la semaine choisie, ou celle d'avant pour la comparaison du poids)
+    var nVW = days.filter(function (d) { return d.kcal !== null || d.weight !== null; }).length, partW = !isAll && nVW < 4;
+    var prevOK = !isAll && m.days.filter(function (x) { return x.day >= w - 7 && x.day < w && (x.kcal !== null || x.weight !== null); }).length >= 4;
     var slp = days.filter(function (d) { return d.sleep !== null; }), hrs = days.filter(function (d) { return d.hr !== null; });
     if (withPrompt) { L.push(aiPrompt(isAll, slp.length > 0 || hrs.length > 0)); L.push(""); }
     if (isAll) L.push("Bilan de toute la période, du " + dFull(a) + " au " + dFull(b - 1) + " (" + nd + " jours, " + fmt(nd / 7, 1) + " semaines)");
     else L.push("Bilan de la semaine S" + isoWeek(w) + ", du lundi " + dShort(w) + " au dimanche " + dFull(w + 6));
     L.push("Phase : " + PHASES[C.phase].toLowerCase() + ". Objectifs par jour : " + fmt(C.kcal) + " kcal, " + fmt(C.prot) + " g de protéines, " + fmt(C.fiber) + " g de fibres." + (C.goal ? " Poids visé : " + fmt(C.goal, 1) + " kg." : ""));
+    OFF.within(a, b - 1).forEach(function (p) {
+      L.push("Période hors statistiques : " + p.label + ", du " + dShort(p.from) + " au " + dFull(p.to) + " inclus (" + OFF.scopeText(p) + "). Les jours marqués [hors statistiques] gardent leurs valeurs brutes, mais sont exclus de toutes les moyennes, de tous les totaux, des écarts à l'objectif et des comparaisons ; la tendance du poids exclut aussi les pesées des " + OFF.SLOPE_AFTER + " jours suivants. Ne les compte pas dans l'analyse. Les séances comptent normalement.");
+    });
     var ctx = String((store.meta && store.meta.contexte) || "").split(/\n+/).map(function (l) { return l.trim(); }).filter(Boolean);
     if (ctx.length) { L.push(""); L.push("Contexte"); ctx.forEach(function (l) { L.push("- " + l); }); }
     if (isAll) {
       L.push(""); L.push("Résumé par semaine");
       for (var wk = SR.monday(a); wk < b; wk += 7) {
         var dd = m.days.filter(function (x) { return x.day >= wk && x.day < wk + 7; }), ss = m.sessions.filter(function (x) { return x.day >= wk && x.day < wk + 7; });
-        var q = [];
-        if (avg(dd, "kcal") !== null) q.push(fmt(avg(dd, "kcal")) + " kcal/j, P " + fmt(avg(dd, "prot")) + " g/j");
-        if (avg(dd, "burn") !== null) q.push("dépense " + fmt(avg(dd, "burn")) + " kcal/j");
-        if (avg(dd, "weight") !== null) q.push("poids moyen " + fmt(avg(dd, "weight"), 2) + " kg");
+        var q = [], nV = dd.filter(function (x) { return x.kcal !== null || x.weight !== null; }).length, nO = OFF.count(wk, wk + 6), part = nV < 4;
+        // semaine partielle : nombre de jours valides, sans les moyennes de repas, d'activité et de poids (exclues des comparaisons)
+        if (nO || part) q.push(nV + " " + plural(nV, "jour") + " " + plural(nV, "valide") + (nO ? ", " + nO + " hors statistiques" : "") + (part ? ", semaine partielle exclue des moyennes et des comparaisons" : ""));
+        if (!part && avg(dd, "kcal") !== null) q.push(fmt(avg(dd, "kcal")) + " kcal/j, P " + fmt(avg(dd, "prot")) + " g/j");
+        if (!part && avg(dd, "burn") !== null) q.push("dépense " + fmt(avg(dd, "burn")) + " kcal/j");
+        if (!part && avg(dd, "weight") !== null) q.push("poids moyen " + fmt(avg(dd, "weight"), 2) + " kg");
         if (avg(dd, "sleep") !== null) q.push("sommeil " + hm(avg(dd, "sleep")) + " par nuit");
         if (avg(dd, "hr") !== null) q.push("FC au repos " + fmt(avg(dd, "hr")) + " bpm");
         q.push(ss.length + " " + plural(ss.length, "séance") + ", " + sum(ss, "doneSets") + " séries, " + tonnes(sum(ss, "volume")));
         L.push("- S" + isoWeek(wk) + " (du " + dShort(wk) + " au " + dShort(wk + 6) + ") : " + q.join(" ; "));
       }
     }
-    L.push(""); L.push("Nutrition (" + food.length + " " + plural(food.length, "jour") + " de repas sur " + nd + ")");
+    var nOffN = OFF.count(a, b - 1, "nutrition");
+    L.push(""); L.push("Nutrition (" + food.length + " " + plural(food.length, "jour") + " de repas sur " + nd + (nOffN ? ", " + nOffN + " hors statistiques" : "") + ")");
+    if (partW) L.push("- Semaine partielle : " + nVW + " " + plural(nVW, "jour") + " " + plural(nVW, "valide") + " sur 7, moyennes peu représentatives, sans écart à l'objectif ni comparaison avec la semaine d'avant");
     if (food.length) {
       var kA = avg(days, "kcal"), pA = avg(days, "prot");
-      L.push("- Calories : " + fmt(kA) + " kcal par jour en moyenne, écart à l'objectif " + sfmt(kA - C.kcal));
-      L.push("- Protéines : " + fmt(pA) + " g" + (lw ? ", soit " + fmt(pA / lw, 1) + " g/kg" : "") + ", écart à l'objectif " + sfmt(pA - C.prot) + " g");
+      L.push("- Calories : " + fmt(kA) + " kcal par jour en moyenne" + (partW ? "" : ", écart à l'objectif " + sfmt(kA - C.kcal)));
+      L.push("- Protéines : " + fmt(pA) + " g" + (lw ? ", soit " + fmt(pA / lw, 1) + " g/kg" : "") + (partW ? "" : ", écart à l'objectif " + sfmt(pA - C.prot) + " g"));
       L.push("- Glucides " + fmt(avg(days, "carb")) + " g, lipides " + fmt(avg(days, "fat")) + " g, fibres " + fmt(avg(days, "fiber"), 1) + " g");
     }
     if (avg(days, "burn") !== null) L.push("- Dépense selon la montre : " + fmt(avg(days, "burn")) + " kcal par jour, bilan moyen " + sfmt(avg(bals, "balance")) + " kcal, " + fmt(avg(days, "steps")) + " pas");
     days.forEach(function (d) {
-      var p = [];
+      // jour hors statistiques : valeurs brutes, avec la mention
+      var p = [], g = function (k) { return rv(d, k); };
+      if (d.off) p.push("[hors statistiques : " + d.off.label + "]");
       if (d.excluded) p.push("repas exclus des moyennes (saisie incomplète)");
-      if (d.kcal !== null) p.push(fmt(d.kcal) + " kcal, P " + fmt(d.prot) + " g, G " + fmt(d.carb) + " g, L " + fmt(d.fat) + " g" + (d.fiber !== null ? ", fibres " + fmt(d.fiber, 1) + " g" : ""));
-      if (d.weight !== null) p.push("poids " + fmt(d.weight, 2) + " kg");
-      if (d.burn !== null) p.push("dépense " + fmt(d.burn) + " kcal");
-      if (d.steps !== null) p.push(fmt(d.steps) + " pas");
+      if (g("kcal") !== null) p.push(fmt(g("kcal")) + " kcal, P " + fmt(g("prot")) + " g, G " + fmt(g("carb")) + " g, L " + fmt(g("fat")) + " g" + (g("fiber") !== null ? ", fibres " + fmt(g("fiber"), 1) + " g" : ""));
+      if (g("weight") !== null) p.push("poids " + fmt(g("weight"), 2) + " kg");
+      if (g("burn") !== null) p.push("dépense " + fmt(g("burn")) + " kcal");
+      if (g("steps") !== null) p.push(fmt(g("steps")) + " pas");
       if (d.sleep !== null) p.push("sommeil " + hm(d.sleep));
       if (d.hr !== null) p.push("FC au repos " + fmt(d.hr) + " bpm");
       L.push("  " + dDow(d.day) + " : " + p.join(" ; "));
@@ -4295,10 +4637,20 @@ var BODY = (function () {
       }
     }
     L.push(""); L.push("Poids");
-    if (wA !== null) L.push("- Moyenne " + (isAll ? "de la période" : "de la semaine") + " : " + fmt(wA, 2) + " kg" + (prevW !== null ? " (" + sfmt(wA - prevW, 2) + " kg par rapport à la semaine d'avant)" : "") + (m.start ? ", départ à " + fmt(m.start.weight, 2) + " kg" : ""));
+    if (wA !== null) L.push("- Moyenne " + (isAll ? "de la période" : "de la semaine") + " : " + fmt(wA, 2) + " kg" + (prevW !== null && prevOK && !partW ? " (" + sfmt(wA - prevW, 2) + " kg par rapport à la semaine d'avant)" : "") + (m.start ? ", départ à " + fmt(m.start.weight, 2) + " kg" : ""));
     else L.push(isAll ? "- Aucune pesée sur la période" : "- Aucune pesée cette semaine");
-    if (R) L.push("- Tendance sur " + R.n + " pesées du " + dShort(R.from) + " au " + dShort(R.to) + " : " + sfmt(R.perWeek, 2) + " kg par semaine, soit " + fmt(Math.abs(R.pct), 1) + " % du poids");
-    if (R && R.tdee) L.push("- Dépense réelle estimée d'après les pesées et les repas : " + fmt(Math.round(R.tdee / 10) * 10) + " kcal par jour" + (R.watch ? " (montre : " + fmt(Math.round(R.watch / 10) * 10) + ")" : ""));
+    if (R) L.push("- Tendance sur " + R.n + " pesées du " + dShort(R.from) + " au " + dShort(R.to) + " : " + sfmt(R.perWeek, 2) + " kg par semaine, soit " + fmt(Math.abs(R.pct), 1) + " % du poids" + (rSkip ? " (sans les pesées de « " + rSkip.label + " » ni des " + OFF.SLOPE_AFTER + " jours suivants)" : ""));
+    if (R && R.tdee) {
+      var TDr = R.td;
+      L.push("- Dépense réelle estimée d'après les pesées et les repas : " + fmt(Math.round(R.tdee / 10) * 10) + " kcal par jour" + (R.watch ? " (montre : " + fmt(Math.round(R.watch / 10) * 10) + ")" : "") +
+        (TDr.kind === "ref" ? ", référence avant vacances calculée du " + dShort(TDr.from) + " au " + dShort(TDr.to) + " : le bloc d'après « " + TDr.period.label + " » n'a pas encore " + OFF.MIN_AFTER + " jours de repas et " + OFF.MIN_AFTER + " pesées" : TDr.kind === "after" ? ", calculée sur le bloc d'après « " + TDr.period.label + " », du " + dShort(TDr.from) + " au " + dShort(TDr.to) : ""));
+      if (TDr.kind === "ref" && TDr.cur) L.push("- Apport moyen depuis le retour : " + fmt(TDr.cur.intake) + " kcal par jour sur " + TDr.cur.n + " " + plural(TDr.cur.n, "jour") + ", soit " + sfmt(Math.round((TDr.cur.intake - R.tdee) / 10) * 10) + " kcal par jour par rapport à la dépense de référence");
+    }
+    var RIr = returnInfo(rEnd);
+    if (RIr && RIr.P.to < b) {
+      var lrW = m.days.filter(function (x) { return x.weight !== null && x.day > RIr.P.to && x.day < b; }).pop(), trW = weightTrend(m).filter(function (p) { return p.day > RIr.P.to && p.day < b; }).pop();
+      L.push("- Retour de vacances : référence avant vacances " + fmt(RIr.ref.v, 2) + " kg (moyenne des pesées du " + dShort(RIr.ref.from) + " au " + dShort(RIr.ref.to) + ")" + (lrW ? ", dernière pesée " + sfmt(lrW.weight - RIr.ref.v, 2) + " kg" : "") + (trW ? ", moyenne 7 jours " + sfmt(trW.v - RIr.ref.v, 2) + " kg" : ""));
+    }
     L.push(""); L.push("Séances (" + ses.length + ")");
     ses.forEach(function (s) {
       L.push(dDow(s.day) + ", " + s.name + " : " + s.doneSets + " séries, " + tonnes(s.volume) + (s.minutes ? ", " + dur(s.minutes) : ""));
@@ -4383,6 +4735,7 @@ var BODY = (function () {
       card(null, "Saisir ou corriger un jour", "", "", manual) +
       card(null, "Données", "", "", data) +
       card(null, "Contexte pour l'IA", "Une information par ligne. Repris dans le Lisez-moi de l'export Excel et dans le bilan en texte de l'onglet Historique.", "", ctx) +
+      offCard() +
       (m ? modesCard({ done: m.sets }) + musclesCard() : "") +
       card(null, "Comment ça marche", "", "", help);
     if (m) { bindModes(el); bindMuscles(el); }
@@ -4409,6 +4762,14 @@ var BODY = (function () {
     var xb = $("#exportBtn"); if (xb) xb.onclick = exportXlsx;
     var bk = $("#bkBtn"); if (bk) bk.onclick = backup;
     renderSource();
+  }
+
+  // périodes hors statistiques : définies dans APP_CONFIG.periodes_off (index.html), rappelées ici
+  function offCard() {
+    var L = OFF.list();
+    var li = L.length ? L.map(function (p) { return '<li><b>' + esc(p.label) + '</b> : du ' + dFull(p.from) + ' au ' + dFull(p.to) + ' inclus · ' + esc(OFF.scopeText(p)) + '</li>'; }).join("") : '<li>Aucune période.</li>';
+    return card(null, "Périodes hors statistiques", "Jours affichés avec leurs valeurs brutes, exclus des moyennes, des totaux et des objectifs", "",
+      '<ul class="srcs">' + li + '</ul><p class="note">Ces périodes se règlent dans la liste <code>periodes_off</code> d\'<code>APP_CONFIG</code>, en haut de index.html : date de début, date de fin incluse, libellé, portée (nutrition, poids, activité). Les séances comptent toujours. Poids : pas de pente sur la période ni les ' + OFF.SLOPE_AFTER + ' jours suivants, moyenne sur 7 jours qui repart après la période dès ' + OFF.MIN_RESTART + ' pesées, écart avec la référence avant vacances pendant ' + OFF.RETURN_DAYS + ' jours. La dépense réelle se calcule par blocs, sans traverser la période.</p>');
   }
 
   /* ---------- Sauvegarde et restauration ---------- */

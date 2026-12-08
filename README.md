@@ -73,6 +73,45 @@ export Excel. Une valeur à 0 compte comme non renseignée. Le jour de l'export,
 FC (encore partielle) n'est pas prise ; le sommeil de la nuit l'est. L'objectif de
 sommeil se règle dans Réglages (7 h 30 par défaut).
 
+## Périodes hors statistiques (`periodes_off`)
+
+Pour une semaine de vacances ou de maintenance (repas non suivis, pas de pesée),
+ajoute une entrée dans la liste `periodes_off` d'`APP_CONFIG`. Les dates sont des
+jours calendaires locaux, fin incluse. La portée combine `nutrition`, `poids` et
+`activité` (accents et majuscules indifférents) :
+
+```js
+periodes_off: [
+  { debut: "2026-12-05", fin: "2026-12-12", libelle: "Vacances Doha (maintenance)", portee: ["nutrition", "poids", "activité"] }
+]
+```
+
+Rien n'est supprimé. Les valeurs de ces jours restent affichées (journal,
+calendrier, graphiques avec une bande grisée, export Excel, bilan pour l'IA), mais :
+
+- **Nutrition et activité** : ces jours sont exclus de toutes les moyennes et de
+  tous les totaux (calories, macros, fibres, pas, dépense montre, bilan, déficit
+  cumulé). Pas d'objectif, d'écart ni d'alerte. Un jour sans repas ne compte jamais
+  pour 0.
+- **Poids** :
+  - aucune pesée n'est interpolée ;
+  - la pente ignore la période et les 5 jours suivants (ces pesées restent visibles) ;
+  - la moyenne sur 7 jours ne traverse pas la période et repart après dès 3 pesées ;
+  - pendant les 7 jours qui suivent, chaque pesée et la moyenne 7 j sont comparées
+    à la « référence avant vacances » (moyenne des pesées des 7 jours d'avant),
+    avec le badge « retour de vacances ».
+- **Dépense réelle** : calculée par blocs, jamais à travers la période. Le bloc
+  d'après commence 5 jours après la fin. Tant qu'il n'a pas 14 jours de repas et
+  14 pesées, c'est la valeur du bloc d'avant qui sert, marquée « référence avant
+  vacances », et le déficit se calcule avec elle.
+- **Semaines** : nutrition, activité et poids se calculent sur les jours valides,
+  dont le nombre est affiché. Moins de 4 jours valides donne une « semaine
+  partielle », sans écart à la cible ni comparaison avec les semaines voisines.
+- **Séances** : rien ne change, toutes comptent, y compris pendant la période.
+- **Sommeil et FC au repos** : hors portée, ils comptent normalement.
+
+Sans période configurée, tous les chiffres sont ceux d'avant.
+
 ## Séances : prochaine séance en direct
 
 - **Prochaine séance** (en tête de l'onglet Séances, résumée dans le Bilan) : pour
@@ -89,7 +128,7 @@ sommeil se règle dans Réglages (7 h 30 par défaut).
 
 Un espace de test reste publié à part, pour essayer des changements avant de les
 mettre sur la page principale : **https://2jh7gnpt6h-netizen.github.io/Suivientrainement/beta/**
-(pour l'instant, la même version que la page principale).
+(en ce moment : les périodes hors statistiques, pas encore sur la page principale).
 
 - Dans un même navigateur, la version test et la page principale partagent les
   données et la connexion Dropbox (même site).

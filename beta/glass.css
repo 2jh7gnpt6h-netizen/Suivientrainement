@@ -812,3 +812,45 @@ main{touch-action:pan-y pinch-zoom}
   .lv-ck,.lv-b,.lv-bar i,.lv-o,.lv-ex,.lv-t h4{transition:none}
   .lv-ck.pop,.lv-ck.pop svg path{animation:none}
 }
+
+/* =====================================================================
+   Périodes hors statistiques (vacances…) : bande grisée sur les graphiques,
+   valeurs brutes en gris, cases hachurées dans « Jour par jour »
+   ===================================================================== */
+:root{
+  --off-band:rgba(15,23,32,.06); --off-edge:rgba(15,23,32,.14);
+  --off-ink:#A2ABB5; --off-ink-2:#BFC6CE; --off-ink-3:#858F9A;
+  --off-cell:rgba(15,23,32,.035);
+  --off-hatch:repeating-linear-gradient(135deg,rgba(15,23,32,.075) 0 3px,transparent 3px 7px);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --off-band:rgba(255,255,255,.055); --off-edge:rgba(255,255,255,.16);
+    --off-ink:#6F7B87; --off-ink-2:#57626D; --off-ink-3:#8994A0;
+    --off-cell:rgba(255,255,255,.03);
+    --off-hatch:repeating-linear-gradient(135deg,rgba(255,255,255,.07) 0 3px,transparent 3px 7px);
+  }
+}
+:root[data-theme="dark"]{
+  --off-band:rgba(255,255,255,.055); --off-edge:rgba(255,255,255,.16);
+  --off-ink:#6F7B87; --off-ink-2:#57626D; --off-ink-3:#8994A0;
+  --off-cell:rgba(255,255,255,.03);
+  --off-hatch:repeating-linear-gradient(135deg,rgba(255,255,255,.07) 0 3px,transparent 3px 7px);
+}
+.chart .offb{fill:var(--off-band)}
+.chart .off-p rect{fill:var(--glass-2);stroke:var(--off-edge)}
+.chart .off-p text{fill:var(--muted)}
+.mc-svg .mc-off{fill:var(--off-band)}
+.dcell.offd{background-image:var(--off-hatch);box-shadow:inset 0 0 0 1px var(--off-edge)}
+.dcell.offd .dv,.dcell.offd .dvc{color:var(--muted)}
+.dk-off{width:14px;height:10px;border-radius:4px;background:var(--off-hatch),var(--off-cell);box-shadow:inset 0 0 0 1px var(--off-edge)}
+.dd-chip.dd-off{color:var(--ink-2);background:var(--off-band);box-shadow:inset 0 0 0 1px var(--off-edge)}
+.dd-mac.dd-moff{opacity:.45;filter:grayscale(1)}
+.dd-none.dd-offn{margin-top:10px;font-size:12.5px;line-height:1.4}
+.tbl tr.vac td{background:var(--off-band)}
+.tbl td.pt{color:var(--muted)}
+.rvd{margin-left:4px;font-size:11px;font-weight:650;color:var(--ink-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.rbadge,.wk-tag{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;line-height:1.5;color:var(--ink-2);
+  background:var(--off-band);box-shadow:inset 0 0 0 1px var(--off-edge);white-space:nowrap;vertical-align:1px}
+.wk-tag{margin-left:6px;padding:0 7px;font-size:10.5px}
+.wk-tag.part{color:var(--warn)}
